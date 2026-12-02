@@ -1,0 +1,1326 @@
+//! State and behaviour of the library view: spaces, folders, saved searches, the search form and the live search.
+//! Nothing here draws; the UI reads this state and calls its methods. All index work goes through [`Engine`]
+//! requests (queued in an outbox, sent once per frame), so the UI never blocks.
+
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use deepdive_core::i18n::Catalog;
+use deepdive_core::model::{FileId, Root, RootId, Space, SpaceFolder, SpaceId};
+use deepdive_core::query::{Facet, GpsFilter, MapRequest, Page, Query, SortField};
+use deepdive_core::store::{FileDetail, FolderAdded};
+
+use crate::engine::{self, Engine, Reply, Request};
+use crate::form::{FormError, GpsMode, SearchForm};
+use crate::map::{MapState, Plan};
+use crate::picker::FolderPicker;
+use crate::results::{PAGE_SIZE, Results};
+
+/// Quiet time after the last change before a new search starts.
+pub const DEBOUNCE: Duration = Duration::from_millis(300);
+/// Number of values asked for per facet list.
+pub const FACET_LIMIT: usize = 200;
+/// Most hits a repeated search fetches in its first page (the rest is paged in while scrolling).
+const MAX_REFRESH: u64 = 5_000;
+/// How long a status message stays.
+const STATUS_TTL: Duration = Duration::from_secs(8);
+
+/// A question the user has to answer before something is changed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dialog {
+    NewSpace(String),
+    RenameSpace {
+        id: SpaceId,
+        name: String,
+    },
+    /// `orphans`: roots that are in no space after the deletion, as (id, path).
+    DeleteSpace {
+        id: SpaceId,
+        name: String,
+        orphans: Vec<(RootId, String)>,
+    },
+    RemoveFolder {
+        space: SpaceId,
+        root: RootId,
+        sub_path: String,
+        label: String,
+        orphans: Vec<(RootId, String)>,
+    },
+    /// More than half of a folder's files seem gone: `count` index entries are only removed after this answer.
+    RemoveMissing {
+        root: RootId,
+        label: String,
+        count: u64,
+    },
+    SaveSearch(String),
+}
+
+/// A short message in the left column.
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub text: String,
+    pub error: bool,
+    at: Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PickFor {
+    AddFolder(SpaceId),
+    Relocate(RootId),
+}
+
+type Picked = (PickFor, Option<PathBuf>);
+
+pub struct Library {
+    pub spaces: Vec<Space>,
+    pub roots: Vec<Root>,
+    pub saved: Vec<(i64, String, Query)>,
+    /// File count per space and of all files; `None` until the first answer.
+    pub counts: Vec<(SpaceId, u64)>,
+    pub all_count: Option<u64>,
+    /// The hits of the last accepted search, loaded page by page.
+    pub results: Results,
+    /// The file the user selected in the results (the details column shows it).
+    pub selected: Option<FileId>,
+    /// Index of a hit the results view has to bring into view (set when the selection moved by key).
+    pub scroll_to: Option<usize>,
+    /// Rows (grid) or hits (list) the results view drew last frame.
+    pub visible_rows: std::ops::Range<usize>,
+    /// The list of spaces arrived (before that, "no spaces" is not known).
+    pub spaces_known: bool,
+    /// The file the user asked to open (double click); the details code takes it.
+    pub open_request: Option<FileId>,
+    /// The details of the selected file, once the index answered.
+    pub detail: Option<FileDetail>,
+    /// Why the details of the selected file could not be loaded.
+    pub detail_error: Option<String>,
+    /// The file the details were asked for (they are asked again only when the selection changes).
+    detail_for: Option<FileId>,
+    pub facets: Vec<(Facet, Vec<(String, u64)>)>,
+    pub form: SearchForm,
+    pub show_more_filters: bool,
+    /// Text typed into the "add keyword" field of the full form.
+    pub keyword_input: String,
+    pub dialog: Option<Dialog>,
+    pub status: Option<Status>,
+    /// Space whose folder list is to be opened (set after adding a folder).
+    pub open_space: Option<SpaceId>,
+    /// Roots the user asked to index now (taken by the indexing code).
+    pub index_requests: Vec<RootId>,
+    /// Roots whose withheld deletions the user confirmed, with the number of files the question named (taken by the
+    /// indexing code; each answer counts once, and for at most that many files).
+    pub confirmed_deletions: Vec<(RootId, u64)>,
+    /// Roots whose index entries the user agreed to delete (no space refers to them any more); sent by
+    /// `release_doomed` once the indexer does not work on them.
+    pub doomed_roots: Vec<RootId>,
+    /// The startup cleanup of interrupted runs was answered (indexing must not start before).
+    pub reset_done: bool,
+    /// Number of the last cleanup that was asked for; an answer with another number is from an earlier store.
+    pub reset_epoch: u64,
+    /// Demo mode: nothing is indexed and no folder is added.
+    pub demo: bool,
+    /// Placeholder thumbnails were queued again: a thumbnail run for all roots is wanted.
+    pub thumbs_job: bool,
+    /// Set by the app while the index is being moved: changes wait in the outbox (a change to a table that was
+    /// already copied would be lost when the app switches to the copy).
+    pub hold_writes: bool,
+    /// The map view: its section, clusters and tile source.
+    pub map: MapState,
+    errors: Vec<FormError>,
+    gen_no: u64,
+    /// Generation of the last space counts asked for (own counter: the counts do not depend on the query).
+    counts_gen: u64,
+    /// The last valid query that was searched.
+    applied: Option<Query>,
+    last_form: SearchForm,
+    changed_at: Option<Instant>,
+    immediate: bool,
+    started: bool,
+    outbox: Vec<Request>,
+    /// One entry per sent `DeleteSpace` / `RemoveFolder` (answered in order): the roots the user saw in the question.
+    pending_deletes: VecDeque<HashSet<RootId>>,
+    picker: Arc<dyn FolderPicker>,
+    pick_tx: Sender<Picked>,
+    pick_rx: Receiver<Picked>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// The query for the value list of `facet`: the current form without the facet's own field (so the camera list keeps
+/// showing all cameras). `None` while the form has an invalid field.
+pub fn facet_query(form: &SearchForm, facet: Facet) -> Option<Query> {
+    form.to_query().ok().map(|q| without_own_field(q, facet))
+}
+
+fn without_own_field(mut q: Query, facet: Facet) -> Query {
+    match facet {
+        Facet::Make => q.make = None,
+        Facet::Model => q.model = None,
+        Facet::Lens => q.lens = None,
+        Facet::Keyword => q.keywords.clear(),
+        Facet::Person => q.persons.clear(),
+        Facet::Category => q.category = None,
+        Facet::Country => q.country = None,
+        Facet::City => q.city = None,
+        Facet::TagKey(_) => q.tags.clear(),
+    }
+    q
+}
+
+/// Requests that change the index (held back while it is being moved).
+fn writes(r: &Request) -> bool {
+    !matches!(
+        r,
+        Request::Search { .. }
+            | Request::Facet { .. }
+            | Request::SpaceCounts { .. }
+            | Request::Detail { .. }
+            | Request::MapClusters { .. }
+            | Request::Spaces
+            | Request::Roots
+            | Request::SavedSearches
+    )
+}
+
+/// `Done` replies that answer a `DeleteSpace` / `RemoveFolder` request.
+fn is_delete(what: &str) -> bool {
+    matches!(what, "space.deleted" | "folder.removed")
+}
+
+/// The message for a failed operation: which operation, and why.
+fn failure_text(cat: &Catalog, what: &str, error: &str) -> String {
+    let key = match what {
+        "space.created" => "space.created.failed",
+        "space.renamed" => "space.renamed.failed",
+        "space.deleted" => "space.deleted.failed",
+        "folder.removed" => "folder.removed.failed",
+        "root.deleted" => "root.deleted.failed",
+        "root.relocated" => "root.relocated.failed",
+        "search.saved" => "search.saved.failed",
+        "search.deleted" => "search.deleted.failed",
+        "thumbs.requeued" => "thumbs.requeued.failed",
+        "index.reset_failed" => {
+            return cat.trf("status.with_detail", &[("text", cat.tr(what)), ("error", error)]);
+        }
+        _ => return cat.trf("status.failed", &[("error", error)]),
+    };
+    cat.trf(key, &[("error", error)])
+}
+
+impl Library {
+    pub fn new(picker: Arc<dyn FolderPicker>, notify: Arc<dyn Fn() + Send + Sync>) -> Library {
+        let (pick_tx, pick_rx) = mpsc::channel();
+        let form = SearchForm::default();
+        Library {
+            spaces: Vec::new(),
+            roots: Vec::new(),
+            saved: Vec::new(),
+            counts: Vec::new(),
+            all_count: None,
+            results: Results::default(),
+            selected: None,
+            scroll_to: None,
+            visible_rows: 0..0,
+            spaces_known: false,
+            open_request: None,
+            detail: None,
+            detail_error: None,
+            detail_for: None,
+            facets: Vec::new(),
+            last_form: form.clone(),
+            form,
+            show_more_filters: false,
+            keyword_input: String::new(),
+            dialog: None,
+            status: None,
+            open_space: None,
+            index_requests: Vec::new(),
+            confirmed_deletions: Vec::new(),
+            doomed_roots: Vec::new(),
+            reset_done: false,
+            reset_epoch: 0,
+            demo: false,
+            thumbs_job: false,
+            hold_writes: false,
+            map: MapState::default(),
+            errors: Vec::new(),
+            gen_no: 0,
+            counts_gen: 0,
+            applied: None,
+            changed_at: None,
+            immediate: false,
+            started: false,
+            outbox: Vec::new(),
+            pending_deletes: VecDeque::new(),
+            picker,
+            pick_tx,
+            pick_rx,
+            notify,
+        }
+    }
+
+    pub fn set_picker(&mut self, picker: Arc<dyn FolderPicker>) {
+        self.picker = picker;
+    }
+
+    /// How many changes wait in the outbox because writes are held back.
+    pub fn held_writes(&self) -> usize {
+        self.outbox.iter().filter(|r| writes(r)).count()
+    }
+
+    /// The engine was (re)started: everything is asked for again.
+    pub fn restart(&mut self) {
+        self.started = false;
+    }
+
+    /// The index was replaced by another one whose ids mean other spaces, folders and files ("Nur umschalten",
+    /// opening again from the config). Everything that names an id of the old index is forgotten: held changes,
+    /// open questions and given answers, index requests, the selection, the details, and the lists the UI shows
+    /// until the new index answered. The form stays (an unknown space is cleared once the spaces arrive).
+    pub fn store_changed(&mut self) {
+        self.outbox.retain(|r| !writes(r));
+        self.pending_deletes.clear();
+        self.dialog = None;
+        self.confirmed_deletions.clear();
+        self.doomed_roots.clear();
+        self.index_requests.clear();
+        self.selected = None;
+        self.detail = None;
+        self.detail_error = None;
+        self.detail_for = None;
+        self.open_request = None;
+        self.open_space = None;
+        self.scroll_to = None;
+        self.spaces.clear();
+        self.roots.clear();
+        self.saved.clear();
+        self.counts.clear();
+        self.all_count = None;
+        self.facets.clear();
+        self.spaces_known = false;
+        self.results.clear();
+        self.map.reset();
+        self.restart();
+    }
+
+    /// Sends the deletion of the doomed roots that `busy` (the indexer works on it, or will) does not hold back; the
+    /// others wait (deleting a root under a running scan makes that run fail).
+    pub fn release_doomed(&mut self, busy: impl Fn(RootId) -> bool) {
+        let (wait, free): (Vec<RootId>, Vec<RootId>) = self.doomed_roots.iter().partition(|r| busy(**r));
+        self.doomed_roots = wait;
+        if !free.is_empty() {
+            self.outbox.push(Request::DeleteRoots(free));
+        }
+    }
+
+    /// Errors of the form as it is now, per field.
+    pub fn errors(&self) -> &[FormError] {
+        &self.errors
+    }
+
+    pub fn error_of(&self, field: crate::form::Field) -> Option<&'static str> {
+        self.errors.iter().find(|e| e.field == field).map(|e| e.key)
+    }
+
+    /// Whether some text outside the hit list needs a CJK font: names of spaces, folders and saved searches, facet
+    /// values and keywords of the sidebar, the search text, and the texts of the selected file.
+    pub fn shows_cjk(&self) -> bool {
+        use crate::fonts::{contains_cjk, detail_has_cjk};
+        self.spaces
+            .iter()
+            .any(|s| contains_cjk(&s.name) || s.folders.iter().any(|f| contains_cjk(&f.sub_path)))
+            || self
+                .roots
+                .iter()
+                .any(|r| contains_cjk(&r.label) || contains_cjk(&r.path))
+            || self.saved.iter().any(|(_, name, _)| contains_cjk(name))
+            || self.facets.iter().any(|(_, v)| v.iter().any(|(s, _)| contains_cjk(s)))
+            || self.form.keywords.iter().any(|k| contains_cjk(k))
+            || contains_cjk(&self.form.text)
+            || self.detail.as_ref().is_some_and(detail_has_cjk)
+    }
+
+    pub fn facet_values(&self, facet: Facet) -> &[(String, u64)] {
+        self.facets
+            .iter()
+            .find(|(f, _)| *f == facet)
+            .map_or(&[][..], |(_, v)| v.as_slice())
+    }
+
+    pub fn space_count(&self, id: SpaceId) -> Option<u64> {
+        self.counts.iter().find(|(s, _)| *s == id).map(|(_, n)| *n)
+    }
+
+    pub fn root(&self, id: RootId) -> Option<&Root> {
+        self.roots.iter().find(|r| r.id == id)
+    }
+
+    // ---- frame -----------------------------------------------------------------------------------------------
+
+    /// Once per frame before drawing: starts, collects replies and picked paths, runs the live search. Returns when
+    /// the next frame is needed even without input.
+    pub fn tick(&mut self, engine: &Engine, cat: &Catalog, now: Instant) -> Option<Duration> {
+        if !self.started {
+            self.started = true;
+            self.outbox.push(Request::Spaces);
+            self.outbox.push(Request::Roots);
+            self.outbox.push(Request::SavedSearches);
+            self.research();
+        }
+        for reply in engine.poll() {
+            self.handle(reply, cat, now);
+        }
+        while let Ok((purpose, path)) = self.pick_rx.try_recv() {
+            self.picked(purpose, path);
+        }
+        if self.form != self.last_form {
+            self.last_form = self.form.clone();
+            self.errors = self.form.to_query().err().unwrap_or_default();
+            self.changed_at = Some(now);
+        }
+        let mut wait = None;
+        if let Some(at) = self.changed_at {
+            let due = at + if self.immediate { Duration::ZERO } else { DEBOUNCE };
+            if now >= due {
+                self.changed_at = None;
+                self.immediate = false;
+                if let Ok(q) = self.form.to_query()
+                    && self.applied.as_ref() != Some(&q)
+                {
+                    self.search(q);
+                }
+            } else {
+                wait = Some(due - now);
+            }
+        }
+        if let Some(s) = &self.status {
+            if now.duration_since(s.at) >= STATUS_TTL {
+                self.status = None;
+            } else {
+                let left = STATUS_TTL - now.duration_since(s.at);
+                wait = Some(wait.map_or(left, |w: Duration| w.min(left)));
+            }
+        }
+        self.flush(engine);
+        wait
+    }
+
+    /// Sends what the UI queued during this frame.
+    pub fn flush(&mut self, engine: &Engine) {
+        self.sync_detail();
+        let held = self.hold_writes;
+        let (mut send, keep): (Vec<Request>, Vec<Request>) = self.outbox.drain(..).partition(|r| !held || !writes(r));
+        self.outbox = keep;
+        // hits, then details, then facets and counts (stable: changes keep their order)
+        send.sort_by_key(engine::priority);
+        for request in send {
+            engine.send(request);
+        }
+    }
+
+    // ---- searching -------------------------------------------------------------------------------------------
+
+    /// Starts a search with a new generation, then the facet lists (the hits come first: the query thread works one
+    /// request at a time, and on a slow server every request ahead of the search delays the hits).
+    fn search(&mut self, q: Query) {
+        // The same query again (after an index change, retry): ask for as many hits as are loaded, so the scroll
+        // position and the selection stay valid. A changed query starts at the top with one page.
+        let limit = if self.applied.as_ref() == Some(&q) {
+            (self.results.hits.len() as u64).clamp(PAGE_SIZE, MAX_REFRESH)
+        } else {
+            PAGE_SIZE
+        };
+        self.gen_no += 1;
+        let r#gen = self.gen_no;
+        self.outbox.push(Request::Search {
+            r#gen,
+            query: q.clone(),
+            page: Page { offset: 0, limit },
+        });
+        for facet in [Facet::Make, Facet::Keyword] {
+            self.outbox.push(Request::Facet {
+                r#gen,
+                query: without_own_field(q.clone(), facet),
+                facet,
+                limit: FACET_LIMIT,
+            });
+        }
+        self.applied = Some(q);
+        self.results.begin(r#gen);
+    }
+
+    /// Searches again with the last valid query (after something changed in the index, at start, "Retry"), and asks
+    /// for the space counts again (they only change with the index, not with the query).
+    pub fn research(&mut self) {
+        self.map.invalidate();
+        let q = self
+            .applied
+            .clone()
+            .or_else(|| self.form.to_query().ok())
+            .unwrap_or_default();
+        self.search(q);
+        self.request_counts();
+    }
+
+    /// Asks for the number of files per space and of all files.
+    fn request_counts(&mut self) {
+        self.counts_gen += 1;
+        self.outbox.push(Request::SpaceCounts { r#gen: self.counts_gen });
+    }
+
+    /// The results view drew up to hit `last_visible`: asks for the next page when it is near.
+    pub fn request_more(&mut self, last_visible: usize) {
+        if let Some(page) = self.results.wants_more(last_visible)
+            && let Some(query) = self.applied.clone()
+        {
+            self.results.mark_requested();
+            self.outbox.push(Request::Search {
+                r#gen: self.gen_no,
+                query,
+                page,
+            });
+        }
+    }
+
+    /// Sorts by `field` (a click on a column header): the same field flips the direction, a new one starts with its
+    /// natural direction (dates newest first, texts A to Z). Searches at once.
+    pub fn sort_by(&mut self, field: SortField) {
+        if self.form.sort == field {
+            self.form.sort_desc = !self.form.sort_desc;
+        } else {
+            self.form.sort = field;
+            self.form.sort_desc = matches!(field, SortField::TakenAt | SortField::IndexedAt | SortField::Size);
+        }
+        self.immediate = true;
+    }
+
+    /// Whether the form restricts the search (the chosen space and the sort order do not count).
+    pub fn has_filters(&self) -> bool {
+        let base = SearchForm {
+            space: self.form.space,
+            sort: self.form.sort,
+            sort_desc: self.form.sort_desc,
+            ..SearchForm::default()
+        };
+        self.form != base
+    }
+
+    /// Asks for the details when the selection changed (once per change, not once per frame).
+    fn sync_detail(&mut self) {
+        if self.selected != self.detail_for {
+            self.detail_for = self.selected;
+            self.detail = None;
+            self.detail_error = None;
+            if let Some(id) = self.selected {
+                self.outbox.push(Request::Detail { id });
+            }
+        }
+    }
+
+    /// Hook for opening a file (double click); the app takes `open_request` and opens the file.
+    pub fn request_open(&mut self, id: FileId) {
+        self.open_request = Some(id);
+    }
+
+    /// Number of hits of the last accepted search, `None` before the first one.
+    pub fn total(&self) -> Option<u64> {
+        self.results.answered.then_some(self.results.total)
+    }
+
+    /// The selected hit, if it is among the loaded ones.
+    pub fn selected_hit(&self) -> Option<&deepdive_core::query::Hit> {
+        let id = self.selected?;
+        self.results.hits.iter().find(|h| h.id == id)
+    }
+
+    /// The user clicked a space (or "Alle Dateien"): search at once.
+    pub fn select_space(&mut self, space: Option<SpaceId>) {
+        if self.form.space != space {
+            self.form.space = space;
+            self.immediate = true;
+        }
+    }
+
+    /// The form was replaced as a whole (saved search, reset): search at once.
+    fn replace_form(&mut self, form: SearchForm) {
+        self.form = form;
+        self.immediate = true;
+    }
+
+    pub fn reset_form(&mut self) {
+        let space = self.form.space;
+        self.replace_form(SearchForm {
+            space,
+            ..SearchForm::default()
+        });
+    }
+
+    pub fn load_saved(&mut self, q: &Query) {
+        self.replace_form(SearchForm::from_query(q));
+    }
+
+    // ---- map -------------------------------------------------------------------------------------------------
+
+    /// The user drew an area on the map: it becomes the GPS filter of the search (searches at once).
+    pub fn set_gps_area(&mut self, area: &GpsFilter) {
+        self.form.set_bbox(area);
+        self.immediate = true;
+    }
+
+    /// Takes the GPS filter off again.
+    pub fn clear_gps_area(&mut self) {
+        self.form.gps_mode = GpsMode::Any;
+        self.immediate = true;
+    }
+
+    /// The map view shows `view`: asks for the clusters when they are needed (the first time for the whole world, to
+    /// fit the section around the files). Returns how long to wait before the next frame is needed.
+    pub fn map_tick(&mut self, view: MapRequest, now: Instant) -> Option<Duration> {
+        let query = self.applied.clone()?;
+        match self.map.plan(view, &query, now) {
+            Plan::Send { r#gen, area } => {
+                self.outbox.push(Request::MapClusters { r#gen, query, area });
+                None
+            }
+            Plan::Wait(wait) => Some(wait),
+            Plan::Nothing => None,
+        }
+    }
+
+    // ---- replies ---------------------------------------------------------------------------------------------
+
+    /// Shows a message in the left column.
+    pub fn notice(&mut self, text: String, error: bool, now: Instant) {
+        self.say(text, error, now);
+    }
+
+    fn say(&mut self, text: String, error: bool, now: Instant) {
+        self.status = Some(Status { text, error, at: now });
+    }
+
+    fn handle(&mut self, reply: Reply, cat: &Catalog, now: Instant) {
+        match reply {
+            reply @ Reply::Search { .. } => {
+                self.results.apply(reply);
+            }
+            Reply::Facet { r#gen, facet, result } if engine::accept(self.gen_no, r#gen) => {
+                if let Ok(values) = result {
+                    self.facets.retain(|(f, _)| *f != facet);
+                    self.facets.push((facet, values));
+                }
+            }
+            Reply::MapClusters { r#gen, result } => self.map.apply(r#gen, result),
+            Reply::SpaceCounts { r#gen, counts, all } if engine::accept(self.counts_gen, r#gen) => {
+                self.counts = counts;
+                self.all_count = Some(all);
+            }
+            Reply::Spaces(Ok(spaces)) => {
+                if self.form.space.is_some_and(|s| !spaces.iter().any(|x| x.id == s)) {
+                    self.select_space(None);
+                }
+                self.spaces = spaces;
+                self.spaces_known = true;
+            }
+            Reply::ResetDone(epoch) => self.reset_done = self.reset_done || epoch == self.reset_epoch,
+            Reply::Roots(Ok(roots)) => self.roots = roots,
+            Reply::SavedSearches(Ok(saved)) => self.saved = saved,
+            Reply::Spaces(Err(e)) | Reply::Roots(Err(e)) | Reply::SavedSearches(Err(e)) => {
+                self.say(cat.trf("status.failed", &[("error", &e)]), true, now);
+            }
+            Reply::FolderAdded(result) => match result {
+                Ok(added) => {
+                    let text = match added {
+                        FolderAdded::NewRoot(_) => cat.tr("folder.added.new_root").to_string(),
+                        FolderAdded::InsideExisting { .. } => cat.tr("folder.added.inside").to_string(),
+                        FolderAdded::MergedChildren { merged, .. } => {
+                            cat.trf("folder.added.merged", &[("count", &merged.len().to_string())])
+                        }
+                        FolderAdded::AlreadyInSpace => cat.tr("folder.added.already").to_string(),
+                    };
+                    self.say(text, false, now);
+                    self.research();
+                }
+                Err(e) => self.say(cat.trf("status.failed", &[("error", &e)]), true, now),
+            },
+            Reply::Done { what, result } => match result {
+                Ok(detail) => {
+                    if is_delete(what) {
+                        let confirmed = self.pending_deletes.pop_front().unwrap_or_default();
+                        for id in detail.split(',').filter_map(|s| s.parse().ok()) {
+                            if confirmed.contains(&id) && !self.doomed_roots.contains(&id) {
+                                self.doomed_roots.push(id);
+                            }
+                        }
+                    }
+                    let text = if what == "thumbs.requeued" {
+                        self.thumbs_job = detail.parse::<u64>().is_ok_and(|n| n > 0);
+                        cat.trf(what, &[("count", &detail)])
+                    } else {
+                        cat.tr(what).to_string()
+                    };
+                    self.say(text, false, now);
+                    if !matches!(what, "search.saved" | "search.deleted" | "thumbs.requeued") {
+                        self.research();
+                    }
+                }
+                Err(e) => {
+                    if is_delete(what) {
+                        self.pending_deletes.pop_front();
+                    }
+                    self.say(failure_text(cat, what, &e), true, now);
+                }
+            },
+            // Details of a file that is not selected any more are dropped.
+            Reply::Detail { id, .. } if self.selected != Some(id) => {}
+            Reply::Detail { result: Ok(detail), .. } => {
+                self.detail_error = None;
+                self.detail = Some(detail);
+            }
+            Reply::Detail { result: Err(e), .. } => {
+                if self.detail.is_none() {
+                    self.detail_error = Some(e);
+                }
+            }
+            // Stale searches and facets are dropped.
+            Reply::Facet { .. } | Reply::SpaceCounts { .. } => {}
+        }
+    }
+
+    // ---- folder dialog ---------------------------------------------------------------------------------------
+
+    /// Opens the folder dialog on its own thread (it blocks until closed); the result comes back through a channel.
+    fn pick(&self, purpose: PickFor) {
+        let (picker, tx, notify) = (self.picker.clone(), self.pick_tx.clone(), self.notify.clone());
+        let spawned = std::thread::Builder::new().name("folder-dialog".into()).spawn(move || {
+            let path = picker.pick_folder();
+            let _ = tx.send((purpose, path));
+            notify();
+        });
+        if let Err(e) = spawned {
+            log::error!("cannot start the folder dialog: {e}");
+        }
+    }
+
+    pub fn add_folder(&self, space: SpaceId) {
+        if self.demo {
+            return;
+        }
+        self.pick(PickFor::AddFolder(space));
+    }
+
+    pub fn relocate(&self, root: RootId) {
+        if self.demo {
+            return;
+        }
+        self.pick(PickFor::Relocate(root));
+    }
+
+    fn picked(&mut self, purpose: PickFor, path: Option<PathBuf>) {
+        let Some(path) = path else { return };
+        match purpose {
+            PickFor::AddFolder(space) => {
+                self.open_space = Some(space);
+                self.outbox.push(Request::AddFolder { space, path });
+            }
+            PickFor::Relocate(root) => self.outbox.push(Request::Relocate { root, path }),
+        }
+    }
+
+    // ---- changes the user confirmed ---------------------------------------------------------------------------
+
+    /// Roots among the folders selected by `removed` that no remaining folder of any space refers to, as (id, path).
+    fn orphans(&self, removed: impl Fn(&Space, &SpaceFolder) -> bool) -> Vec<(RootId, String)> {
+        let mut candidates: Vec<RootId> = Vec::new();
+        let mut kept: HashSet<RootId> = HashSet::new();
+        for space in &self.spaces {
+            for folder in &space.folders {
+                if removed(space, folder) {
+                    candidates.push(folder.root_id);
+                } else {
+                    kept.insert(folder.root_id);
+                }
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        candidates
+            .into_iter()
+            .filter(|id| !kept.contains(id))
+            .map(|id| (id, self.root(id).map_or_else(|| id.to_string(), |r| r.path.clone())))
+            .collect()
+    }
+
+    pub fn ask_delete_space(&mut self, id: SpaceId) {
+        let Some(space) = self.spaces.iter().find(|s| s.id == id) else {
+            return;
+        };
+        let name = space.name.clone();
+        let orphans = self.orphans(|s, _| s.id == id);
+        self.dialog = Some(Dialog::DeleteSpace { id, name, orphans });
+    }
+
+    pub fn ask_remove_folder(&mut self, space: SpaceId, folder: &SpaceFolder) {
+        let orphans = self.orphans(|s, f| s.id == space && f == folder);
+        let label = self.folder_label(folder);
+        self.dialog = Some(Dialog::RemoveFolder {
+            space,
+            root: folder.root_id,
+            sub_path: folder.sub_path.clone(),
+            label,
+            orphans,
+        });
+    }
+
+    /// Name of a folder in a space: the root's path plus the sub path.
+    pub fn folder_label(&self, folder: &SpaceFolder) -> String {
+        let base = self
+            .root(folder.root_id)
+            .map_or_else(|| folder.root_id.to_string(), |r| r.path.clone());
+        if folder.sub_path.is_empty() {
+            base
+        } else {
+            format!("{base}/{}", folder.sub_path)
+        }
+    }
+
+    /// The user confirmed `dialog` (with the text typed into it, if any).
+    pub fn confirm(&mut self, dialog: Dialog) {
+        match dialog {
+            Dialog::NewSpace(name) => {
+                let name = name.trim().to_string();
+                if !name.is_empty() {
+                    self.outbox.push(Request::CreateSpace(name));
+                }
+            }
+            Dialog::RenameSpace { id, name } => {
+                let name = name.trim().to_string();
+                if !name.is_empty() {
+                    self.outbox.push(Request::RenameSpace(id, name));
+                }
+            }
+            Dialog::DeleteSpace { id, orphans, .. } => {
+                self.pending_deletes
+                    .push_back(orphans.iter().map(|(r, _)| *r).collect());
+                self.outbox.push(Request::DeleteSpace(id));
+            }
+            Dialog::RemoveFolder {
+                space,
+                root,
+                sub_path,
+                orphans,
+                ..
+            } => {
+                self.pending_deletes
+                    .push_back(orphans.iter().map(|(r, _)| *r).collect());
+                self.outbox.push(Request::RemoveFolder { space, root, sub_path });
+            }
+            Dialog::RemoveMissing { root, count, .. } => {
+                // the number shown in the question is the most that may go (the job checks it again)
+                self.confirmed_deletions.retain(|(r, _)| *r != root);
+                self.confirmed_deletions.push((root, count));
+            }
+            Dialog::SaveSearch(name) => {
+                let name = name.trim().to_string();
+                if let (false, Ok(query)) = (name.is_empty(), self.form.to_query()) {
+                    self.outbox.push(Request::SaveSearch { name, query });
+                }
+            }
+        }
+    }
+
+    pub fn delete_saved(&mut self, id: i64) {
+        self.outbox.push(Request::DeleteSavedSearch(id));
+    }
+
+    /// "Fehlende Dateien wirklich entfernen …": asks first, with the number of index entries concerned.
+    pub fn ask_remove_missing(&mut self, root: RootId, count: u64) {
+        let label = self.root(root).map_or_else(|| root.to_string(), |r| r.path.clone());
+        self.dialog = Some(Dialog::RemoveMissing { root, label, count });
+    }
+
+    /// "Jetzt indizieren" for one folder's root; the indexing code takes the requests from `index_requests`.
+    pub fn request_index(&mut self, roots: impl IntoIterator<Item = RootId>) {
+        if self.demo {
+            return;
+        }
+        for root in roots {
+            if !self.index_requests.contains(&root) {
+                self.index_requests.push(root);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deepdive_core::model::TagNs;
+    use deepdive_core::query::{TagCond, TagOp};
+
+    #[test]
+    fn facet_query_ignores_own_field() {
+        let form = SearchForm {
+            make: Some("Canon".into()),
+            model: Some("R5".into()),
+            keywords: vec!["Urlaub".into()],
+            city: "Berlin".into(),
+            space: Some(7),
+            ..SearchForm::default()
+        };
+        let q = facet_query(&form, Facet::Make).unwrap();
+        assert_eq!(q.make, None);
+        assert_eq!(q.model.as_deref(), Some("R5"), "other fields stay");
+        assert_eq!(q.space, Some(7), "the space stays");
+        let q = facet_query(&form, Facet::Keyword).unwrap();
+        assert!(q.keywords.is_empty());
+        assert_eq!(q.make.as_deref(), Some("Canon"));
+        assert_eq!(q.city.as_deref(), Some("Berlin"));
+        let invalid = SearchForm {
+            iso_min: "abc".into(),
+            ..SearchForm::default()
+        };
+        assert_eq!(facet_query(&invalid, Facet::Make), None);
+    }
+
+    #[test]
+    fn own_field_is_cleared_for_every_facet() {
+        let mut q = Query {
+            make: Some("a".into()),
+            model: Some("a".into()),
+            lens: Some("a".into()),
+            keywords: vec!["a".into()],
+            persons: vec!["a".into()],
+            category: Some("a".into()),
+            country: Some("a".into()),
+            city: Some("a".into()),
+            tags: vec![TagCond {
+                ns: TagNs::Exif,
+                key: "k".into(),
+                op: TagOp::Exists,
+                value: String::new(),
+            }],
+            ..Query::default()
+        };
+        for facet in [
+            Facet::Make,
+            Facet::Model,
+            Facet::Lens,
+            Facet::Keyword,
+            Facet::Person,
+            Facet::Category,
+            Facet::Country,
+            Facet::City,
+            Facet::TagKey(TagNs::Exif),
+        ] {
+            q = without_own_field(q, facet);
+        }
+        assert_eq!(q, Query::default());
+    }
+
+    fn done(what: &'static str, result: Result<&str, &str>) -> Reply {
+        Reply::Done {
+            what,
+            result: result.map(String::from).map_err(String::from),
+        }
+    }
+
+    fn delete_roots(lib: &Library) -> Vec<Vec<RootId>> {
+        lib.outbox
+            .iter()
+            .filter_map(|r| match r {
+                Request::DeleteRoots(ids) => Some(ids.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn remove_dialog(orphans: &[RootId]) -> Dialog {
+        Dialog::RemoveFolder {
+            space: 1,
+            root: 1,
+            sub_path: String::new(),
+            label: "x".into(),
+            orphans: orphans.iter().map(|r| (*r, r.to_string())).collect(),
+        }
+    }
+
+    #[test]
+    fn a_stale_reset_answer_does_not_release_indexing() {
+        let mut lib = library();
+        let (cat, now) = (Catalog::load(deepdive_core::i18n::Lang::En), Instant::now());
+        // the cleanup of the store that was switched away from is still answered after the new one was asked for
+        lib.reset_epoch = 2;
+        lib.reset_done = false;
+        lib.handle(Reply::ResetDone(1), &cat, now);
+        assert!(!lib.reset_done, "an answer of an earlier store");
+        lib.handle(Reply::ResetDone(2), &cat, now);
+        assert!(lib.reset_done);
+    }
+
+    #[test]
+    fn writes_are_held_back_while_the_index_is_moved() {
+        let store: Arc<dyn deepdive_core::store::Store> =
+            Arc::new(deepdive_core::store::SqliteStore::open_in_memory().unwrap());
+        let engine = Engine::start(store.clone(), Arc::new(|| {}));
+        let mut lib = library();
+        lib.hold_writes = true;
+        lib.outbox.push(Request::CreateSpace("Neu".into()));
+        lib.outbox.push(Request::Spaces);
+        lib.flush(&engine);
+        assert!(
+            matches!(lib.outbox.as_slice(), [Request::CreateSpace(_)]),
+            "the write waits, the read went out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            store.list_spaces().unwrap().is_empty(),
+            "nothing was written during the move"
+        );
+        lib.hold_writes = false;
+        lib.flush(&engine);
+        assert!(lib.outbox.is_empty());
+        let start = Instant::now();
+        while store.list_spaces().unwrap().is_empty() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "the write is sent afterwards"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn requeued_thumbnails_are_counted_and_made_again() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = library();
+        lib.handle(done("thumbs.requeued", Ok("7")), &cat, Instant::now());
+        let s = lib.status.as_ref().unwrap();
+        assert!(!s.error);
+        assert!(s.text.contains('7'), "{}", s.text);
+        assert!(lib.thumbs_job, "the thumbnail run is asked for");
+        // nothing to redo: no run
+        let mut lib = library();
+        lib.handle(done("thumbs.requeued", Ok("0")), &cat, Instant::now());
+        assert!(!lib.thumbs_job);
+    }
+
+    #[test]
+    fn failures_name_the_operation_and_the_reason() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = library();
+        let now = Instant::now();
+        lib.handle(done("space.created", Err("disk full")), &cat, now);
+        let s = lib.status.as_ref().unwrap();
+        assert!(s.error);
+        assert!(
+            s.text.contains("create the space") && s.text.contains("disk full"),
+            "{}",
+            s.text
+        );
+        lib.handle(done("index.reset_failed", Err("busy")), &cat, now);
+        let s = lib.status.as_ref().unwrap();
+        assert!(
+            s.text.contains("could not be reset") && s.text.contains("busy"),
+            "{}",
+            s.text
+        );
+    }
+
+    #[test]
+    fn only_roots_shown_in_the_question_are_deleted() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = library();
+        lib.confirm(remove_dialog(&[10]));
+        // The store reports 10 and 11 as orphans; only 10 was in the question.
+        lib.handle(done("folder.removed", Ok("10,11")), &cat, Instant::now());
+        lib.release_doomed(|_| false);
+        assert_eq!(delete_roots(&lib), vec![vec![10]]);
+    }
+
+    #[test]
+    fn roots_the_indexer_works_on_are_deleted_later() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = library();
+        lib.confirm(remove_dialog(&[10, 11]));
+        lib.handle(done("folder.removed", Ok("10,11")), &cat, Instant::now());
+        lib.release_doomed(|r| r == 10);
+        assert_eq!(delete_roots(&lib), vec![vec![11]]);
+        lib.outbox.clear();
+        lib.release_doomed(|r| r == 10);
+        assert!(delete_roots(&lib).is_empty(), "still held");
+        lib.release_doomed(|_| false);
+        assert_eq!(delete_roots(&lib), vec![vec![10]]);
+        assert!(lib.doomed_roots.is_empty());
+    }
+
+    #[test]
+    fn confirmation_does_not_outlive_its_request() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = library();
+        let now = Instant::now();
+        lib.confirm(remove_dialog(&[5]));
+        lib.handle(done("folder.removed", Err("locked")), &cat, now);
+        // A later removal whose question listed no root must not delete root 5.
+        lib.confirm(remove_dialog(&[]));
+        lib.handle(done("folder.removed", Ok("5")), &cat, now);
+        lib.release_doomed(|_| false);
+        assert!(delete_roots(&lib).is_empty());
+        assert!(lib.pending_deletes.is_empty());
+    }
+
+    #[test]
+    fn root_in_two_spaces_survives_deleting_one_space() {
+        use deepdive_core::store::{FolderAdded, ScannedFile, SqliteStore, Store};
+        let store: Arc<dyn Store> = Arc::new(SqliteStore::open_in_memory().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (store.create_space("A").unwrap(), store.create_space("B").unwrap());
+        let FolderAdded::NewRoot(root) = store.add_folder(a, dir.path()).unwrap() else {
+            panic!("new root expected")
+        };
+        store.add_folder(b, dir.path()).unwrap();
+        let file = ScannedFile {
+            rel_path: "x.jpg".into(),
+            name: "x.jpg".into(),
+            ext: "jpg".into(),
+            kind: deepdive_core::model::FileKind::Image,
+            size: 1,
+            mtime: 1,
+        };
+        store.upsert_scanned(root, &[file]).unwrap();
+        let engine = Engine::start(store.clone(), Arc::new(|| {}));
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = library();
+        let pump = |lib: &mut Library, done: &dyn Fn(&Library) -> bool| {
+            let start = Instant::now();
+            while !done(lib) {
+                assert!(start.elapsed() < Duration::from_secs(15), "timed out");
+                lib.tick(&engine, &cat, Instant::now());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        pump(&mut lib, &|l| l.spaces.len() == 2 && l.roots.len() == 1);
+        lib.ask_delete_space(a);
+        let Some(Dialog::DeleteSpace { orphans, .. }) = lib.dialog.clone() else {
+            panic!("question expected")
+        };
+        assert!(orphans.is_empty(), "the root is still in space B");
+        lib.confirm(lib.dialog.clone().unwrap());
+        pump(&mut lib, &|l| l.spaces.len() == 1);
+        // Time for a wrongly sent DeleteRoots to take effect.
+        let until = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < until {
+            lib.tick(&engine, &cat, Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(store.roots().unwrap().len(), 1);
+        pump(&mut lib, &|l| l.total() == Some(1));
+    }
+
+    #[test]
+    fn same_query_again_keeps_loaded_hits_and_selection() {
+        use deepdive_core::model::FileKind;
+        use deepdive_core::query::SearchPage;
+        let hits = |n: i64| -> Vec<deepdive_core::query::Hit> {
+            (0..n)
+                .map(|i| deepdive_core::query::Hit {
+                    id: i,
+                    name: format!("f{i}"),
+                    rel_path: format!("f{i}"),
+                    root_id: 1,
+                    kind: FileKind::Image,
+                    taken_at: None,
+                    make: None,
+                    model: None,
+                    lat: None,
+                    lon: None,
+                    has_thumb: false,
+                })
+                .collect()
+        };
+        let reply = |gen_no: u64, offset: u64, n: i64| Reply::Search {
+            r#gen: gen_no,
+            page: Page {
+                offset,
+                limit: PAGE_SIZE,
+            },
+            result: Ok(SearchPage {
+                total: 600,
+                hits: hits(n),
+            }),
+        };
+        let mut lib = library();
+        lib.research();
+        lib.outbox.clear();
+        let gen1 = lib.gen_no;
+        lib.results.apply(reply(gen1, 0, 200));
+        lib.results.mark_requested();
+        let mut second = reply(gen1, 200, 200);
+        if let Reply::Search { result: Ok(p), .. } = &mut second {
+            for (i, h) in p.hits.iter_mut().enumerate() {
+                h.id = 200 + i as i64;
+            }
+        }
+        lib.results.apply(second);
+        assert_eq!(lib.results.hits.len(), 400);
+        lib.selected = Some(350);
+        lib.research();
+        let limit = lib.outbox.iter().find_map(|r| match r {
+            Request::Search { page, .. } => Some((page.offset, page.limit)),
+            _ => None,
+        });
+        assert_eq!(limit, Some((0, 400)), "the repeated search asks for everything loaded");
+        // Until the answer arrives the old hits stay; the answer has as many hits, the selection survives.
+        assert_eq!(lib.results.hits.len(), 400);
+        lib.results.apply(reply(lib.gen_no, 0, 400));
+        assert_eq!(lib.results.hits.len(), 400);
+        assert_eq!(lib.selected_hit().map(|h| h.id), Some(350));
+        // A changed query starts with one page again.
+        let mut q = lib.applied.clone().unwrap();
+        q.text = Some("neu".into());
+        lib.outbox.clear();
+        lib.search(q);
+        assert!(
+            lib.outbox
+                .iter()
+                .any(|r| matches!(r, Request::Search { page, .. } if page.limit == PAGE_SIZE))
+        );
+    }
+
+    fn kinds(lib: &Library) -> Vec<&'static str> {
+        lib.outbox
+            .iter()
+            .map(|r| match r {
+                Request::Search { .. } => "search",
+                Request::Facet { .. } => "facet",
+                Request::SpaceCounts { .. } => "counts",
+                Request::Detail { .. } => "detail",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_changed_query_asks_for_hits_first_and_never_for_the_counts() {
+        let mut lib = library();
+        let q = Query {
+            text: Some("x".into()),
+            ..Query::default()
+        };
+        lib.search(q);
+        assert_eq!(kinds(&lib), ["search", "facet", "facet"]);
+    }
+
+    #[test]
+    fn counts_are_asked_for_at_start_and_after_changes_to_the_index() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = library();
+        lib.research();
+        assert_eq!(kinds(&lib), ["search", "facet", "facet", "counts"]);
+        lib.outbox.clear();
+        lib.handle(done("space.created", Ok("1")), &cat, Instant::now());
+        assert!(kinds(&lib).contains(&"counts"));
+        // a counts answer is taken even after newer searches (the counts do not depend on the query)
+        let counts_gen = lib.outbox.iter().find_map(|r| match r {
+            Request::SpaceCounts { r#gen } => Some(*r#gen),
+            _ => None,
+        });
+        lib.search(Query {
+            text: Some("y".into()),
+            ..Query::default()
+        });
+        let reply = Reply::SpaceCounts {
+            r#gen: counts_gen.unwrap(),
+            counts: vec![(1, 5)],
+            all: 5,
+        };
+        lib.handle(reply, &cat, Instant::now());
+        assert_eq!(lib.all_count, Some(5));
+    }
+
+    #[test]
+    fn stale_detail_replies_are_dropped() {
+        use deepdive_core::model::{FileKind, MediaMeta};
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let detail = |id: FileId| FileDetail {
+            id,
+            root_id: 1,
+            rel_path: format!("f{id}.jpg"),
+            name: format!("f{id}.jpg"),
+            kind: FileKind::Image,
+            size: 1,
+            mtime: 0,
+            meta: MediaMeta::default(),
+            keywords: vec![],
+            persons: vec![],
+            categories: vec![],
+            tags: vec![],
+            error: None,
+        };
+        let now = Instant::now();
+        let mut lib = library();
+        lib.selected = Some(2);
+        // A late answer (success or error) for file 1, selected before, must not show for file 2.
+        let late_ok = Reply::Detail {
+            id: 1,
+            result: Ok(detail(1)),
+        };
+        lib.handle(late_ok, &cat, now);
+        let late_err = Reply::Detail {
+            id: 1,
+            result: Err("gone".into()),
+        };
+        lib.handle(late_err, &cat, now);
+        assert!(lib.detail.is_none());
+        assert!(lib.detail_error.is_none());
+        let err = Reply::Detail {
+            id: 2,
+            result: Err("locked".into()),
+        };
+        lib.handle(err, &cat, now);
+        assert_eq!(lib.detail_error.as_deref(), Some("locked"));
+        let ok = Reply::Detail {
+            id: 2,
+            result: Ok(detail(2)),
+        };
+        lib.handle(ok, &cat, now);
+        assert_eq!(lib.detail.as_ref().map(|d| d.id), Some(2));
+        assert!(lib.detail_error.is_none());
+    }
+
+    fn library() -> Library {
+        Library::new(Arc::new(crate::picker::FixedPicker::default()), Arc::new(|| {}))
+    }
+
+    fn space(id: SpaceId, folders: &[(RootId, &str)]) -> Space {
+        Space {
+            id,
+            name: format!("S{id}"),
+            color: None,
+            folders: folders
+                .iter()
+                .map(|(r, p)| SpaceFolder {
+                    root_id: *r,
+                    sub_path: (*p).into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn orphans_are_roots_that_no_other_folder_refers_to() {
+        let mut lib = library();
+        lib.spaces = vec![space(1, &[(10, ""), (11, "")]), space(2, &[(11, "a"), (12, "")])];
+        // Deleting space 1: root 10 is only there; root 11 is still in space 2.
+        let o = lib.orphans(|s, _| s.id == 1);
+        assert_eq!(o.iter().map(|(r, _)| *r).collect::<Vec<_>>(), vec![10]);
+        // Removing one of two references to the same root of space 2 leaves nothing orphaned.
+        lib.spaces = vec![space(2, &[(11, "a"), (11, "b")])];
+        let f = SpaceFolder {
+            root_id: 11,
+            sub_path: "a".into(),
+        };
+        assert!(lib.orphans(|s, x| s.id == 2 && *x == f).is_empty());
+    }
+}

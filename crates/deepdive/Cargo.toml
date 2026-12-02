@@ -1,0 +1,45 @@
+[package]
+name = "deepdive"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+deepdive-core = { path = "../deepdive-core" }
+crossbeam-channel = "0.5.17"
+directories = "6.0.0"
+eframe = "0.37"
+egui_extras = { version = "0.37", features = ["image", "svg", "datepicker"] }
+keyring = "4.2.0"
+log = "0.4.35"
+postgres = "0.19.14"
+serde_json = "1.0.154"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+sys-locale = "0.3.2"
+rfd = "0.18.0"
+jiff = { version = "0.2.35", default-features = false, features = ["std"] }
+opener = { version = "0.9", features = ["reveal"] }
+walkers = { version = "0.66", default-features = false }
+ureq = "3"
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.11.1"
+self-replace = "1.5.1"
+zip = { version = "9.6.1", default-features = false, features = ["deflate"] }
+flate2 = "1.1.11"
+tar = "0.4.46"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
+
+[dev-dependencies]
+resvg = { version = "0.45.1", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "ico"] }
+ab_glyph = "0.2"
+deepdive-testkit = { path = "../deepdive-testkit" }
+egui_kittest = "0.37"
+tempfile = "3.27.0"

@@ -1,0 +1,53 @@
+{
+    "streams": [
+        {
+            "index": 0,
+            "codec_name": "hevc",
+            "codec_long_name": "H.265 / HEVC (High Efficiency Video Coding)",
+            "profile": "Main 10",
+            "codec_type": "video",
+            "width": 3840,
+            "height": 2160,
+            "pix_fmt": "yuv420p10le",
+            "r_frame_rate": "30000/1001",
+            "avg_frame_rate": "30000/1001",
+            "duration": "12.345000",
+            "tags": {
+                "creation_time": "2024-05-12T16:31:07.000000Z",
+                "language": "und",
+                "handler_name": "Core Media Video"
+            },
+            "side_data_list": [
+                { "side_data_type": "Display Matrix", "displaymatrix": "\n00000000:            0       65536           0\n", "rotation": 0 }
+            ]
+        },
+        {
+            "index": 1,
+            "codec_name": "aac",
+            "codec_type": "audio",
+            "sample_rate": "44100",
+            "channels": 2,
+            "r_frame_rate": "0/0",
+            "avg_frame_rate": "0/0"
+        }
+    ],
+    "format": {
+        "filename": "IMG_0001.MOV",
+        "nb_streams": 2,
+        "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+        "format_long_name": "QuickTime / MOV",
+        "start_time": "0.000000",
+        "duration": "12.345000",
+        "size": "48211234",
+        "bit_rate": "31244000",
+        "tags": {
+            "major_brand": "qt  ",
+            "creation_time": "2024-05-12T16:31:07.000000Z",
+            "com.apple.quicktime.make": "Apple",
+            "com.apple.quicktime.model": "iPhone 15 Pro",
+            "com.apple.quicktime.software": "17.4.1",
+            "com.apple.quicktime.location.ISO6709": "+41.8902+012.4922+021.000/",
+            "com.apple.quicktime.creationdate": "2024-05-12T18:31:07+0200"
+        }
+    }
+}

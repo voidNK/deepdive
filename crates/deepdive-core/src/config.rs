@@ -1,0 +1,308 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub image_exts: Vec<String>,
+    pub video_exts: Vec<String>,
+    pub exclude_dirs: Vec<String>,
+    pub meta_workers: usize,
+    pub thumb_workers: usize,
+    pub ffprobe_path: Option<PathBuf>,
+    pub ffmpeg_path: Option<PathBuf>,
+    pub ffprobe_timeout_secs: u64,
+    pub scan_on_start: bool,
+    pub scan_interval_hours: Option<u32>,
+    pub sqlite_path: Option<PathBuf>,
+    pub backend: Backend,
+    pub postgres: Option<PgConfig>,
+    /// UI language (`None` = system language).
+    pub language: Option<String>,
+    pub theme: ThemeChoice,
+    /// Tile size of the result grid in pixels.
+    pub grid_tile: u32,
+    /// Load map tiles from the internet (off by default: it reveals the viewed area and the IP address).
+    pub map_enabled: bool,
+    /// Tile server URL template with `{z}`, `{x}` and `{y}`.
+    pub tile_url: String,
+    /// Size limit of the tile cache in MB ([`TILE_CACHE_MB`]).
+    pub tile_cache_mb: u32,
+    /// Look for a new version at startup.
+    pub check_updates: bool,
+    /// The store the index lived in before the last move, kept until the user deletes it (or says to keep it).
+    pub old_store: Option<OldStore>,
+}
+
+/// A store the index was moved away from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum OldStore {
+    Sqlite(PathBuf),
+    Postgres(PgConfig),
+}
+
+pub const DEFAULT_TILE_URL: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+pub const TILE_CACHE_MB: std::ops::RangeInclusive<u32> = 50..=5000;
+
+/// A usable tile URL template: http(s) and all of `{z}`, `{x}`, `{y}`.
+pub fn valid_tile_url(s: &str) -> bool {
+    (s.starts_with("https://") || s.starts_with("http://")) && ["{z}", "{x}", "{y}"].iter().all(|p| s.contains(p))
+}
+
+/// Colour scheme of the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// Where the index lives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    #[default]
+    Sqlite,
+    Postgres,
+}
+
+/// TLS mode of the PostgreSQL connection (same meaning as libpq's `sslmode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SslMode {
+    /// Plain TCP, no encryption.
+    Disable,
+    /// Encrypted, but the server certificate is not checked (no protection against man-in-the-middle).
+    #[default]
+    Require,
+    /// Encrypted; certificate chain checked against the system roots and the host name verified.
+    VerifyFull,
+}
+
+/// PostgreSQL connection settings (the password is kept outside the config file).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PgConfig {
+    pub host: String,
+    pub port: u16,
+    pub dbname: String,
+    pub user: String,
+    pub sslmode: SslMode,
+    /// Schema holding the deepdive tables (created if missing).
+    pub schema: String,
+}
+
+impl Default for PgConfig {
+    fn default() -> Self {
+        PgConfig {
+            host: "localhost".into(),
+            port: 5432,
+            dbname: "deepdive".into(),
+            user: "deepdive".into(),
+            sslmode: SslMode::Require,
+            schema: "public".into(),
+        }
+    }
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            image_exts: strings(&[
+                "jpg", "jpeg", "heic", "heif", "avif", "png", "tif", "tiff", "webp", "gif", "dng", "cr2", "cr3", "nef",
+                "arw", "sr2", "srf", "orf", "rw2", "raf", "srw", "pef",
+            ]),
+            video_exts: strings(&["mp4", "mov", "m4v", "mkv", "avi", "mts", "m2ts", "3gp", "webm", "wmv"]),
+            exclude_dirs: strings(&[
+                "@eaDir",
+                "#recycle",
+                "#snapshot",
+                ".@__thumb",
+                "$RECYCLE.BIN",
+                "System Volume Information",
+                ".Trash*",
+            ]),
+            meta_workers: 4,
+            thumb_workers: 2,
+            ffprobe_path: None,
+            ffmpeg_path: None,
+            ffprobe_timeout_secs: 30,
+            scan_on_start: true,
+            scan_interval_hours: None,
+            sqlite_path: None,
+            backend: Backend::Sqlite,
+            postgres: None,
+            language: None,
+            theme: ThemeChoice::System,
+            grid_tile: 160,
+            map_enabled: false,
+            tile_url: DEFAULT_TILE_URL.into(),
+            tile_cache_mb: 500,
+            check_updates: true,
+            old_store: None,
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> anyhow::Result<Config> {
+        let text = std::fs::read_to_string(path)?;
+        let mut cfg: Config = serde_json::from_str(&text)?;
+        cfg.tile_cache_mb = cfg.tile_cache_mb.clamp(*TILE_CACHE_MB.start(), *TILE_CACHE_MB.end());
+        if !valid_tile_url(&cfg.tile_url) {
+            cfg.tile_url = DEFAULT_TILE_URL.into();
+        }
+        Ok(cfg)
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        let mut name = path.file_name().unwrap_or_default().to_owned();
+        name.push(".tmp");
+        self.save_via(path, &name.to_string_lossy())
+    }
+
+    /// Like [`Config::save`], through the temporary file `tmp_name` next to `path`. A writer that may still be busy
+    /// with the normal one (the settings thread at exit) must not share its file.
+    pub fn save_via(&self, path: &Path, tmp_name: &str) -> anyhow::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_file_name(tmp_name);
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_roundtrip_and_defaults_for_missing_fields() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, "{}").unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(c.meta_workers, 4);
+        assert!(c.image_exts.contains(&"cr3".to_string()));
+        c.save(&p).unwrap();
+        assert_eq!(Config::load(&p).unwrap(), c);
+    }
+
+    #[test]
+    fn config_save_is_atomic_and_creates_parent() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("tmp/a/b/config.json");
+        let c = Config {
+            language: Some("de".into()),
+            theme: ThemeChoice::Dark,
+            grid_tile: 200,
+            ..Config::default()
+        };
+        c.save(&p).unwrap();
+        assert_eq!(Config::load(&p).unwrap(), c);
+        assert!(!p.with_file_name("config.json.tmp").exists());
+        c.save(&p).unwrap(); // overwrite
+        assert_eq!(Config::load(&p).unwrap(), c);
+    }
+
+    #[test]
+    fn config_old_file_without_language_and_theme_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"meta_workers": 3}"#).unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!((c.language, c.theme, c.grid_tile), (None, ThemeChoice::System, 160));
+    }
+
+    #[test]
+    fn config_without_map_fields_loads_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"meta_workers": 3}"#).unwrap();
+        let c = Config::load(&p).unwrap();
+        assert!(!c.map_enabled);
+        assert_eq!(c.tile_url, DEFAULT_TILE_URL);
+        assert_eq!(c.tile_cache_mb, 500);
+        assert!(c.check_updates);
+        std::fs::write(&p, r#"{"tile_cache_mb": 1}"#).unwrap();
+        assert_eq!(Config::load(&p).unwrap().tile_cache_mb, 50, "clamped on load");
+        std::fs::write(&p, r#"{"tile_cache_mb": 999999}"#).unwrap();
+        assert_eq!(Config::load(&p).unwrap().tile_cache_mb, 5000);
+        std::fs::write(&p, r#"{"tile_url": "ftp://x/{z}"}"#).unwrap();
+        assert_eq!(
+            Config::load(&p).unwrap().tile_url,
+            DEFAULT_TILE_URL,
+            "invalid url falls back"
+        );
+    }
+
+    #[test]
+    fn tile_url_validation() {
+        assert!(valid_tile_url(DEFAULT_TILE_URL));
+        assert!(valid_tile_url("http://localhost:8080/{z}/{x}/{y}.png"));
+        assert!(!valid_tile_url("https://tile.example.org/{x}/{y}.png"));
+        assert!(!valid_tile_url("ftp://tile.example.org/{z}/{x}/{y}.png"));
+        assert!(!valid_tile_url(""));
+    }
+
+    #[test]
+    fn save_via_uses_its_own_tmp_file_and_old_store_roundtrips() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        // a stuck writer of the normal tmp file does not matter to a save through another tmp name
+        std::fs::write(d.path().join("config.json.tmp"), "half written").unwrap();
+        let c = Config {
+            old_store: Some(OldStore::Sqlite(PathBuf::from("/old/a.sqlite"))),
+            ..Config::default()
+        };
+        c.save_via(&p, "config.json.exit.tmp").unwrap();
+        assert_eq!(Config::load(&p).unwrap(), c);
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("config.json.tmp")).unwrap(),
+            "half written"
+        );
+        assert!(!d.path().join("config.json.exit.tmp").exists(), "renamed away");
+        std::fs::write(&p, "{}").unwrap();
+        assert_eq!(Config::load(&p).unwrap().old_store, None, "old configs load");
+    }
+
+    #[test]
+    fn config_without_postgres_section_still_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"meta_workers": 2, "sqlite_path": "/data/i.sqlite"}"#).unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(
+            (c.meta_workers, c.backend, c.postgres.clone()),
+            (2, Backend::Sqlite, None)
+        );
+
+        std::fs::write(
+            &p,
+            r#"{"backend": "postgres", "postgres": {"host": "nas", "sslmode": "verify-full", "user": "me"}}"#,
+        )
+        .unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(c.backend, Backend::Postgres);
+        let pg = c.postgres.clone().unwrap();
+        assert_eq!(
+            (pg.host.as_str(), pg.port, pg.sslmode),
+            ("nas", 5432, SslMode::VerifyFull)
+        );
+        assert_eq!((pg.user.as_str(), pg.schema.as_str()), ("me", "public"));
+        c.save(&p).unwrap();
+        assert_eq!(Config::load(&p).unwrap(), c);
+    }
+}

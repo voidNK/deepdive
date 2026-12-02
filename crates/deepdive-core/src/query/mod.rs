@@ -1,0 +1,246 @@
+//! Search query model (the UI's search form) and result types.
+
+pub mod sql;
+
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+pub use sql::{
+    Dialect, PgDialect, SqlValue, SqliteDialect, compile_map_clusters, compile_where, fold_search, fts_expression,
+};
+
+use crate::model::{FileId, FileKind, RootId, SpaceId, TagNs};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NumRange {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum GpsFilter {
+    #[default]
+    Any,
+    Has,
+    Missing,
+    Radius {
+        lat: f64,
+        lon: f64,
+        km: f64,
+    },
+    BBox {
+        min_lat: f64,
+        min_lon: f64,
+        max_lat: f64,
+        max_lon: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Match {
+    #[default]
+    All,
+    Any,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum TagOp {
+    Eq,
+    Ne,
+    Contains,
+    Gt,
+    Lt,
+    Exists,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TagCond {
+    pub ns: TagNs,
+    pub key: String,
+    pub op: TagOp,
+    pub value: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum SortField {
+    #[default]
+    TakenAt,
+    Name,
+    Size,
+    Make,
+    IndexedAt,
+}
+
+/// The search form. Every field is optional / empty = no restriction.
+/// Note: unlike a derived `Default`, the default sort is newest first (`sort_desc = true`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Query {
+    pub text: Option<String>,
+    pub space: Option<SpaceId>,
+    pub kinds: Vec<FileKind>,
+    /// Inclusive, local calendar days.
+    pub taken_from: Option<NaiveDate>,
+    pub taken_to: Option<NaiveDate>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens: Option<String>,
+    pub iso: NumRange,
+    pub f_number: NumRange,
+    pub exposure_s: NumRange,
+    pub focal_mm: NumRange,
+    pub size_bytes: NumRange,
+    pub min_megapixels: Option<f64>,
+    pub duration_s: NumRange,
+    pub gps: GpsFilter,
+    pub keywords: Vec<String>,
+    pub keywords_match: Match,
+    pub persons: Vec<String>,
+    pub event: Option<String>,
+    pub category: Option<String>,
+    pub sublocation: Option<String>,
+    pub city: Option<String>,
+    pub region: Option<String>,
+    pub country: Option<String>,
+    pub creator: Option<String>,
+    pub credit_or_source: Option<String>,
+    pub caption_contains: Option<String>,
+    pub job_id: Option<String>,
+    pub min_rating: Option<u8>,
+    pub tags: Vec<TagCond>,
+    pub path_contains: Option<String>,
+    pub only_errors: bool,
+    pub sort: SortField,
+    pub sort_desc: bool,
+}
+
+impl Default for Query {
+    fn default() -> Self {
+        Self {
+            text: None,
+            space: None,
+            kinds: Vec::new(),
+            taken_from: None,
+            taken_to: None,
+            make: None,
+            model: None,
+            lens: None,
+            iso: NumRange::default(),
+            f_number: NumRange::default(),
+            exposure_s: NumRange::default(),
+            focal_mm: NumRange::default(),
+            size_bytes: NumRange::default(),
+            min_megapixels: None,
+            duration_s: NumRange::default(),
+            gps: GpsFilter::default(),
+            keywords: Vec::new(),
+            keywords_match: Match::default(),
+            persons: Vec::new(),
+            event: None,
+            category: None,
+            sublocation: None,
+            city: None,
+            region: None,
+            country: None,
+            creator: None,
+            credit_or_source: None,
+            caption_contains: None,
+            job_id: None,
+            min_rating: None,
+            tags: Vec::new(),
+            path_contains: None,
+            only_errors: false,
+            sort: SortField::default(),
+            sort_desc: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub offset: u64,
+    pub limit: u64,
+}
+
+/// Visible map section plus grid size. `min_lon > max_lon` means the section crosses the date line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapRequest {
+    pub min_lat: f64,
+    pub min_lon: f64,
+    pub max_lat: f64,
+    pub max_lon: f64,
+    /// Edge length of a grid cell in degrees (> 0).
+    pub cell_deg: f64,
+}
+
+/// Most cells returned by one map query.
+pub const MAP_CLUSTER_LIMIT: usize = 4000;
+
+/// One grid cell: mean position of its files and their number; `file_id` only for a single file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapCluster {
+    pub lat: f64,
+    pub lon: f64,
+    pub count: u64,
+    pub file_id: Option<FileId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub id: FileId,
+    pub name: String,
+    pub rel_path: String,
+    pub root_id: RootId,
+    pub kind: FileKind,
+    pub taken_at: Option<String>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub has_thumb: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchPage {
+    pub total: u64,
+    pub hits: Vec<Hit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Facet {
+    Make,
+    Model,
+    Lens,
+    Keyword,
+    Person,
+    Category,
+    Country,
+    City,
+    TagKey(TagNs),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sql::fts_expression;
+    use super::*;
+
+    #[test]
+    fn fts_expression_escapes_quotes() {
+        assert_eq!(fts_expression(r#"a "b"#), r#""a"* "b"*"#);
+        assert_eq!(fts_expression(r#" "" "#), "");
+    }
+
+    #[test]
+    fn compile_where_uses_placeholders_only() {
+        let (w, p) = compile_where(
+            &Query {
+                make: Some("Evil'; --".into()),
+                ..Query::default()
+            },
+            &SqliteDialect,
+        );
+        assert!(w.starts_with("WHERE") && !w.contains("Evil"));
+        assert_eq!(p.len(), 1);
+        assert_eq!(compile_where(&Query::default(), &SqliteDialect).0, "");
+    }
+}

@@ -1,0 +1,31 @@
+{
+    "streams": [
+        {
+            "index": 0,
+            "codec_name": "h264",
+            "codec_type": "video",
+            "width": 1920,
+            "height": 1080,
+            "r_frame_rate": "60/1",
+            "avg_frame_rate": "60/1",
+            "duration": "30.030000",
+            "tags": { "creation_time": "2023-08-01T09:00:00.000000Z" },
+            "side_data_list": [
+                { "side_data_type": "Display Matrix", "displaymatrix": "\n00000000:            0       65536           0\n", "rotation": 90 }
+            ]
+        }
+    ],
+    "format": {
+        "filename": "GH010001.MP4",
+        "nb_streams": 1,
+        "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration": "30.030000",
+        "size": "120000000",
+        "bit_rate": "31970000",
+        "tags": {
+            "major_brand": "mp41",
+            "creation_time": "2023-08-01T09:00:00.000000Z",
+            "firmware": "HD9.01.01.60.00"
+        }
+    }
+}

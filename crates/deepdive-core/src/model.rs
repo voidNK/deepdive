@@ -1,0 +1,256 @@
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::Config;
+
+pub type SpaceId = i64;
+pub type RootId = i64;
+pub type FileId = i64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileKind {
+    Image,
+    Video,
+}
+
+impl FileKind {
+    /// Text form used in the database.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FileKind::Image => "image",
+            FileKind::Video => "video",
+        }
+    }
+}
+
+impl FromStr for FileKind {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        match s {
+            "image" => Ok(FileKind::Image),
+            "video" => Ok(FileKind::Video),
+            _ => anyhow::bail!("unknown file kind {s:?}"),
+        }
+    }
+}
+
+/// Where a stored thumbnail came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThumbSource {
+    Embedded,
+    Preview,
+    Decoded,
+    Ffmpeg,
+}
+
+impl ThumbSource {
+    /// Text form used in the database.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThumbSource::Embedded => "embedded",
+            ThumbSource::Preview => "preview",
+            ThumbSource::Decoded => "decoded",
+            ThumbSource::Ffmpeg => "ffmpeg",
+        }
+    }
+}
+
+impl FromStr for ThumbSource {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        match s {
+            "embedded" => Ok(ThumbSource::Embedded),
+            "preview" => Ok(ThumbSource::Preview),
+            "decoded" => Ok(ThumbSource::Decoded),
+            "ffmpeg" => Ok(ThumbSource::Ffmpeg),
+            _ => anyhow::bail!("unknown thumbnail source {s:?}"),
+        }
+    }
+}
+
+/// A stored JPEG thumbnail.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thumb {
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub source: ThumbSource,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Space {
+    pub id: SpaceId,
+    pub name: String,
+    pub color: Option<String>,
+    pub folders: Vec<SpaceFolder>,
+}
+
+/// `sub_path` "" = whole root.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpaceFolder {
+    pub root_id: RootId,
+    pub sub_path: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootStatus {
+    Online,
+    Offline,
+    Indexing,
+    Incomplete,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Root {
+    pub id: RootId,
+    pub uuid: String,
+    pub path: String,
+    pub label: String,
+    pub status: RootStatus,
+    pub last_scan_at: Option<i64>,
+    pub file_count: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TagNs {
+    Exif,
+    Iptc,
+    Xmp,
+    Ffprobe,
+    File,
+}
+
+impl TagNs {
+    /// Text form used in the database.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TagNs::Exif => "exif",
+            TagNs::Iptc => "iptc",
+            TagNs::Xmp => "xmp",
+            TagNs::Ffprobe => "ffprobe",
+            TagNs::File => "file",
+        }
+    }
+}
+
+impl FromStr for TagNs {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        match s {
+            "exif" => Ok(TagNs::Exif),
+            "iptc" => Ok(TagNs::Iptc),
+            "xmp" => Ok(TagNs::Xmp),
+            "ffprobe" => Ok(TagNs::Ffprobe),
+            "file" => Ok(TagNs::File),
+            _ => anyhow::bail!("unknown tag namespace {s:?}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RawTag {
+    pub ns: TagNs,
+    pub key: String,
+    pub val_text: String,
+    pub val_num: Option<f64>,
+}
+
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct MediaMeta {
+    pub taken_at: Option<String>,
+    pub taken_utc: Option<i64>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens: Option<String>,
+    pub iso: Option<u32>,
+    pub f_number: Option<f64>,
+    pub exposure_s: Option<f64>,
+    pub focal_mm: Option<f64>,
+    pub focal35_mm: Option<f64>,
+    pub flash: Option<bool>,
+    pub orientation: Option<u8>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_s: Option<f64>,
+    pub video_codec: Option<String>,
+    pub fps: Option<f64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub alt: Option<f64>,
+    pub direction: Option<f64>,
+    pub title: Option<String>,
+    pub headline: Option<String>,
+    pub description: Option<String>,
+    pub creator: Option<String>,
+    pub creator_title: Option<String>,
+    pub copyright: Option<String>,
+    pub credit: Option<String>,
+    pub source: Option<String>,
+    pub category: Option<String>,
+    pub instructions: Option<String>,
+    pub job_id: Option<String>,
+    pub urgency: Option<u8>,
+    pub iptc_created: Option<String>,
+    pub rating: Option<u8>,
+    pub sublocation: Option<String>,
+    pub city: Option<String>,
+    pub region: Option<String>,
+    pub country: Option<String>,
+    pub country_code: Option<String>,
+    pub event: Option<String>,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Extracted {
+    pub meta: MediaMeta,
+    pub tags: Vec<RawTag>,
+    pub keywords: Vec<String>,
+    pub persons: Vec<String>,
+    pub categories: Vec<String>,
+    pub thumb: Option<Vec<u8>>,
+}
+
+/// File kind by extension (case-insensitive, without leading dot).
+pub fn kind_for_ext(ext: &str, cfg: &Config) -> Option<FileKind> {
+    let ext = ext.to_lowercase();
+    let has = |v: &[String]| v.iter().any(|e| e.eq_ignore_ascii_case(&ext));
+    if has(&cfg.image_exts) {
+        Some(FileKind::Image)
+    } else if has(&cfg.video_exts) {
+        Some(FileKind::Video)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn kind_by_extension_case_insensitive() {
+        let c = Config::default();
+        assert_eq!(kind_for_ext("JPG", &c), Some(FileKind::Image));
+        assert_eq!(kind_for_ext("mov", &c), Some(FileKind::Video));
+        assert_eq!(kind_for_ext("pdf", &c), None);
+    }
+
+    #[test]
+    fn kind_and_ns_text_roundtrip() {
+        for k in [FileKind::Image, FileKind::Video] {
+            assert_eq!(k.as_str().parse::<FileKind>().unwrap(), k);
+        }
+        for n in [TagNs::Exif, TagNs::Iptc, TagNs::Xmp, TagNs::Ffprobe, TagNs::File] {
+            assert_eq!(n.as_str().parse::<TagNs>().unwrap(), n);
+        }
+        assert!("bogus".parse::<FileKind>().is_err());
+        assert!("bogus".parse::<TagNs>().is_err());
+        assert_eq!(
+            (FileKind::Video.as_str(), TagNs::Ffprobe.as_str()),
+            ("video", "ffprobe")
+        );
+    }
+}

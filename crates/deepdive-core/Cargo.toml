@@ -1,0 +1,32 @@
+[package]
+name = "deepdive-core"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = { version = "0.4.45", default-features = false, features = ["alloc", "serde"] }
+crossbeam-channel = "0.5.17"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff"] }
+kamadak-exif = "0.6.2"
+log = "0.4.35"
+md-5 = "0.11.0"
+postgres = "0.19.14"
+quick-xml = "0.42.0"
+r2d2 = "0.8.10"
+r2d2_postgres = "0.18.2"
+rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio-postgres-rustls = "0.14.0"
+unicode-normalization = "0.1.26"
+uuid = { version = "1.29.3", features = ["v4"] }
+wait-timeout = "0.2.1"
+walkdir = "2.5.1"
+
+[dev-dependencies]
+deepdive-testkit = { path = "../deepdive-testkit" }
+tempfile = "3.27.0"

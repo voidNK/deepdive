@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license-file = "LICENSE"
+
+[profile.release]
+# The pipeline catches panics per file, which needs unwinding.
+panic = "unwind"
+lto = "thin"
+codegen-units = 1
+strip = true
