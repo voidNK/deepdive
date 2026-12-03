@@ -116,8 +116,9 @@ pub fn listen(port_file: &Path, on_wake: impl Fn() + Send + 'static) {
             let mut reader = BufReader::new(stream.take(MAX_LINE));
             let _ = reader.read_line(&mut request);
             if request.trim() == REQUEST {
-                let _ = writeln!(reader.get_mut().get_mut(), "{ANSWER}");
+                // wake first, then answer: when the other copy reads the answer (and exits), the wake has happened
                 on_wake();
+                let _ = writeln!(reader.get_mut().get_mut(), "{ANSWER}");
             }
         }
     });
