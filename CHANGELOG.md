@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 – date open
+## 0.1.0-rc.1 – 2026-12-03 (pre-release)
 
 - Desktop app (egui) in 12 languages (German and English reviewed, ten machine translated): spaces, folders, search
   form with filters and saved searches, result grid and list, details column with all metadata, open and show in
