@@ -123,6 +123,16 @@ const REPO_URL: &str = "https://github.com/voidNK/deepdive";
 const KOFI_URL: &str = "https://ko-fi.com/A0A05OS1A";
 const PAYPAL_URL: &str = "https://paypal.me/lizo";
 const INFO_LOGO_SIZE: f32 = 56.0;
+const SUPPORT_ICON_SIZE: f32 = 40.0;
+
+/// A large donation button: icon and name side by side.
+fn support_button(ui: &mut egui::Ui, icon: egui::ImageSource<'static>, name: &str) -> egui::Response {
+    let image = egui::Image::new(icon).fit_to_exact_size(egui::vec2(SUPPORT_ICON_SIZE, SUPPORT_ICON_SIZE));
+    ui.add(
+        egui::Button::image_and_text(image, egui::RichText::new(name).size(18.0).strong())
+            .min_size(egui::vec2(140.0, SUPPORT_ICON_SIZE + 12.0)),
+    )
+}
 
 /// The "about" window behind the "i" button: version, purpose, license, donation links and the log file. A link is
 /// opened only on a click, through the app's URL opener.
@@ -166,14 +176,19 @@ pub fn info(app: &mut App, ctx: &egui::Context) {
             ui.separator();
             ui.heading(cat.tr("info.support"));
             ui.label(cat.tr("info.support_text"));
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button("Ko-fi").clicked() {
+                let kofi = egui::include_image!("../../assets/kofi.svg");
+                let paypal = egui::include_image!("../../assets/paypal.svg");
+                if support_button(ui, kofi, "Ko-fi").clicked() {
                     url = Some(KOFI_URL);
                 }
-                if ui.button("PayPal").clicked() {
+                ui.add_space(8.0);
+                if support_button(ui, paypal, "PayPal").clicked() {
                     url = Some(PAYPAL_URL);
                 }
             });
+            ui.add_space(4.0);
             ui.separator();
             ui.label(cat.tr("info.ffmpeg"));
             ui.add_space(4.0);
