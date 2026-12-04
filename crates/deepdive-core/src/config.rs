@@ -33,6 +33,12 @@ pub struct Config {
     pub check_updates: bool,
     /// The store the index lived in before the last move, kept until the user deletes it (or says to keep it).
     pub old_store: Option<OldStore>,
+    /// Outgoing mail (the password lives in the keychain, never here).
+    pub mail: MailConfig,
+    /// Local Ollama server.
+    pub ollama: OllamaConfig,
+    /// Anthropic API (the key lives in the keychain, never here).
+    pub anthropic: AnthropicConfig,
 }
 
 /// A store the index was moved away from.
@@ -108,6 +114,81 @@ impl Default for PgConfig {
     }
 }
 
+/// How the SMTP connection is encrypted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MailSecurity {
+    /// Plain connection upgraded with STARTTLS; a server without STARTTLS is an error.
+    #[default]
+    StartTls,
+    /// TLS from the first byte (implicit TLS, usually port 465).
+    Tls,
+    /// No encryption at all.
+    None,
+}
+
+/// SMTP settings for outgoing mail (the password is kept in the keychain).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailConfig {
+    pub host: String,
+    pub port: u16,
+    pub security: MailSecurity,
+    pub user: String,
+    pub from_address: String,
+    /// Optional display name of the sender.
+    pub from_name: String,
+}
+
+impl Default for MailConfig {
+    fn default() -> Self {
+        MailConfig {
+            host: String::new(),
+            port: 587,
+            security: MailSecurity::StartTls,
+            user: String::new(),
+            from_address: String::new(),
+            from_name: String::new(),
+        }
+    }
+}
+
+pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
+pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-opus-5-5";
+
+/// Local Ollama server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OllamaConfig {
+    pub url: String,
+    /// Chosen model (empty = none chosen yet).
+    pub model: String,
+}
+
+impl Default for OllamaConfig {
+    fn default() -> Self {
+        OllamaConfig {
+            url: DEFAULT_OLLAMA_URL.into(),
+            model: String::new(),
+        }
+    }
+}
+
+/// Anthropic API settings (the API key is kept in the keychain).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnthropicConfig {
+    pub model: String,
+}
+
+impl Default for AnthropicConfig {
+    fn default() -> Self {
+        AnthropicConfig {
+            model: DEFAULT_ANTHROPIC_MODEL.into(),
+        }
+    }
+}
+
 fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
@@ -147,6 +228,9 @@ impl Default for Config {
             tile_cache_mb: 500,
             check_updates: true,
             old_store: None,
+            mail: MailConfig::default(),
+            ollama: OllamaConfig::default(),
+            anthropic: AnthropicConfig::default(),
         }
     }
 }
@@ -304,5 +388,77 @@ mod tests {
         assert_eq!((pg.user.as_str(), pg.schema.as_str()), ("me", "public"));
         c.save(&p).unwrap();
         assert_eq!(Config::load(&p).unwrap(), c);
+    }
+
+    #[test]
+    fn config_without_connection_fields_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"meta_workers": 3, "theme": "dark"}"#).unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(c.mail, MailConfig::default());
+        assert_eq!((c.mail.port, c.mail.security), (587, MailSecurity::StartTls));
+        assert_eq!(c.ollama.url, "http://localhost:11434");
+        assert_eq!(c.ollama.model, "");
+        assert_eq!(c.anthropic.model, "claude-opus-5-5");
+        // a partly filled section keeps the defaults of its missing fields
+        std::fs::write(&p, r#"{"mail": {"host": "mail.example.org"}, "ollama": {}}"#).unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!((c.mail.host.as_str(), c.mail.port), ("mail.example.org", 587));
+        assert_eq!(c.ollama.url, DEFAULT_OLLAMA_URL);
+    }
+
+    #[test]
+    fn connection_config_round_trips() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        for security in [MailSecurity::StartTls, MailSecurity::Tls, MailSecurity::None] {
+            let c = Config {
+                mail: MailConfig {
+                    host: "smtp.example.org".into(),
+                    port: 465,
+                    security,
+                    user: "me@example.org".into(),
+                    from_address: "me@example.org".into(),
+                    from_name: "Me".into(),
+                },
+                ollama: OllamaConfig {
+                    url: "http://nas:11434".into(),
+                    model: "llava:13b".into(),
+                },
+                anthropic: AnthropicConfig {
+                    model: "claude-sonnet-x".into(),
+                },
+                ..Config::default()
+            };
+            c.save(&p).unwrap();
+            assert_eq!(Config::load(&p).unwrap(), c);
+        }
+    }
+
+    #[test]
+    fn config_json_never_contains_secret_fields() {
+        fn keys(v: &serde_json::Value, out: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Object(m) => {
+                    for (k, v) in m {
+                        out.push(k.to_lowercase());
+                        keys(v, out);
+                    }
+                }
+                serde_json::Value::Array(a) => a.iter().for_each(|v| keys(v, out)),
+                _ => {}
+            }
+        }
+        let value = serde_json::to_value(Config::default()).unwrap();
+        let mut all = Vec::new();
+        keys(&value, &mut all);
+        assert!(all.iter().any(|k| k == "mail") && all.iter().any(|k| k == "anthropic"));
+        for k in &all {
+            assert!(
+                !k.contains("password") && !k.contains("secret") && !k.contains("key") && !k.contains("token"),
+                "secret-like field {k} in config.json"
+            );
+        }
     }
 }

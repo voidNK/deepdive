@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod app;
 pub mod cli;
+pub mod connections;
 pub mod demo;
 pub mod dirs;
 pub mod engine;
