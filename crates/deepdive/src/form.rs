@@ -122,9 +122,9 @@ pub struct SearchForm {
     pub min_rating: Option<u8>,
     pub only_errors: bool,
     pub space: Option<SpaceId>,
-    /// A single folder chosen in the sidebar: the space it was clicked under (for the highlight; 0 when no space is
-    /// known) and the scope. It is searched alone (the space is `None` then).
-    pub folder: Option<(SpaceId, FolderScope)>,
+    /// A single folder chosen in the sidebar: the space it was clicked under (for the highlight; `None` when no
+    /// space lists it) and the scope. It is searched alone (the space is `None` then).
+    pub folder: Option<(Option<SpaceId>, FolderScope)>,
     pub sort: SortField,
     pub sort_desc: bool,
 }
@@ -521,8 +521,9 @@ impl SearchForm {
                 .collect(),
             min_rating: q.min_rating,
             only_errors: q.only_errors,
-            space: q.space,
-            folder: q.folder.clone().map(|scope| (q.space.unwrap_or(0), scope)),
+            // one selection only: a folder wins over a space
+            space: if q.folder.is_some() { None } else { q.space },
+            folder: q.folder.clone().map(|scope| (q.space, scope)),
             sort: q.sort,
             sort_desc: q.sort_desc,
             ..SearchForm::default()
@@ -917,13 +918,17 @@ mod tests {
     fn folder_maps_to_the_query_and_back() {
         let scope = FolderScope::new(4, "2024/Rom");
         let f = SearchForm {
-            folder: Some((3, scope.clone())),
+            folder: Some((Some(3), scope.clone())),
             ..Default::default()
         };
         let q = f.to_query().unwrap();
         assert_eq!((q.space, q.folder.clone()), (None, Some(scope.clone())));
         // the space it was clicked under is not part of the query: loading restores the scope
-        assert_eq!(SearchForm::from_query(&q).folder, Some((0, scope)));
+        assert_eq!(SearchForm::from_query(&q).folder, Some((None, scope.clone())));
+        // one selection only: a query with both a space and a folder gives the folder
+        let both = Query { space: Some(3), ..q };
+        let back = SearchForm::from_query(&both);
+        assert_eq!((back.space, back.folder), (None, Some((Some(3), scope))));
     }
 
     fn detail(meta: MediaMeta) -> FileDetail {

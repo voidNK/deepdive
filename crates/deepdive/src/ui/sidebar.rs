@@ -163,7 +163,7 @@ fn folder_row(
             warning_sign(ui, &cat.trf("folder.withheld_tip", &[("count", &count.to_string())]));
         }
         let scope = FolderScope::new(folder.root_id, &folder.sub_path);
-        let selected = lib.form.folder == Some((space, scope.clone()));
+        let selected = lib.form.folder == Some((Some(space), scope.clone()));
         let mut label = ui.selectable_label(selected, text);
         if label.clicked() {
             lib.select_folder(space, scope);

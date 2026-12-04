@@ -1801,7 +1801,7 @@ fn clicking_a_folder_selects_it() {
     let lib = &h.state().lib;
     assert_eq!(lib.form.space, None, "the space is not selected any more");
     let (under, scope) = lib.form.folder.clone().unwrap();
-    assert_eq!((under, scope.sub_path.as_str()), (space, ""));
+    assert_eq!((under, scope.sub_path.as_str()), (Some(space), ""));
     assert!(h.get_by_label(&folder).accesskit_node().toggled() == Some(Toggled::True));
     assert!(h.get_by_label("Familie (3)").accesskit_node().toggled() != Some(Toggled::True));
     assert_eq!(h.state().lib.total(), Some(3), "the hits are the folder's files");
@@ -1811,4 +1811,35 @@ fn clicking_a_folder_selects_it() {
     assert_eq!(h.state().lib.form.folder, None);
     assert_eq!(h.state().lib.form.space, Some(space));
     assert!(h.get_by_label(&folder).accesskit_node().toggled() != Some(Toggled::True));
+}
+
+#[test]
+fn the_same_folder_in_two_spaces_is_marked_only_under_the_clicked_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    let store = h.state().store().unwrap().clone();
+    let second = store.create_space("Zweit").unwrap();
+    store.add_folder(second, &dir).unwrap();
+    h.state_mut().refresh_library();
+    step_until(&mut h, "the second space", |h| h.state().lib.spaces.len() == 2);
+    let (first, second) = (h.state().lib.spaces[0].id, h.state().lib.spaces[1].id);
+    h.state_mut().lib.open_space = Some(first);
+    h.run();
+    h.state_mut().lib.open_space = Some(second);
+    h.run();
+    let label = h.state().lib.roots[0].label.clone();
+    let folder = format!("{label} (3)");
+    step_until(&mut h, "both folder rows", |h| {
+        h.query_all_by_label(&folder).count() == 2
+    });
+    h.query_all_by_label(&folder).next().unwrap().click();
+    wait_ms(&mut h, 300);
+    assert_eq!(h.state().lib.form.folder.as_ref().unwrap().0, Some(first));
+    let marked = h
+        .get_all_by_label(&folder)
+        .filter(|n| n.accesskit_node().toggled() == Some(Toggled::True))
+        .count();
+    assert_eq!(marked, 1, "only the row under the clicked space is marked");
 }

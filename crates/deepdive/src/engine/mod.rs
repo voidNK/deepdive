@@ -817,6 +817,23 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_in_two_spaces_is_counted_once() {
+        let (store, _, dirs) = store_with(&[("A", 3)]);
+        let b = store.create_space("B").unwrap();
+        store.add_folder(b, dirs[0].path()).unwrap();
+        let (engine, _) = engine(store);
+        engine.send(Request::SpaceCounts { r#gen: 1 });
+        let (counts, folders) = wait(&engine, |r| match r {
+            Reply::SpaceCounts { counts, folders, .. } => Some((counts, folders)),
+            _ => None,
+        });
+        assert_eq!(counts.len(), 2);
+        assert_eq!(folders.len(), 1, "one entry for the shared folder: {folders:?}");
+        assert_eq!(folders[0].1, "");
+        assert_eq!(folders[0].2, 3);
+    }
+
+    #[test]
     fn replace_store_switches_later_requests() {
         let (old, _, _d1) = store_with(&[("A", 1)]);
         let (new, _, _d2) = store_with(&[("B", 4)]);

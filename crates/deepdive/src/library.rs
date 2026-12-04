@@ -567,12 +567,13 @@ impl Library {
 
     /// The user clicked a folder under `space`: only that folder is searched (the space is not selected then).
     pub fn select_folder(&mut self, space: SpaceId, scope: FolderScope) {
-        let folder = Some((space, scope));
+        let folder = Some((Some(space), scope));
         if self.form.folder != folder || self.form.space.is_some() {
             self.form.folder = folder;
             self.form.space = None;
             self.immediate = true;
         }
+        self.open_space = Some(space);
     }
 
     /// The form was replaced as a whole (saved search, reset): search at once.
@@ -593,10 +594,14 @@ impl Library {
     pub fn load_saved(&mut self, q: &Query) {
         let mut form = SearchForm::from_query(q);
         // highlight the folder under the first space that has it (without one it is still searched, no highlight)
-        if let (Some((under, scope)), None) = (&mut form.folder, q.space)
-            && let Some(space) = self.spaces.iter().find(|s| has_folder(s, scope))
-        {
-            *under = space.id;
+        if let Some((under, scope)) = &mut form.folder {
+            if under.is_none() {
+                *under = self.spaces.iter().find(|s| has_folder(s, scope)).map(|s| s.id);
+            }
+            // that space is shown open, not marked
+            if under.is_some() {
+                self.open_space = *under;
+            }
         }
         self.replace_form(form);
     }
@@ -664,11 +669,9 @@ impl Library {
             }
             Reply::Spaces(Ok(spaces)) => {
                 let space_gone = self.form.space.is_some_and(|s| !spaces.iter().any(|x| x.id == s));
-                let folder_gone = self
-                    .form
-                    .folder
-                    .as_ref()
-                    .is_some_and(|(under, scope)| !spaces.iter().any(|s| s.id == *under && has_folder(s, scope)));
+                let folder_gone = self.form.folder.as_ref().is_some_and(|(under, scope)| {
+                    under.is_some_and(|u| !spaces.iter().any(|s| s.id == u && has_folder(s, scope)))
+                });
                 if space_gone || folder_gone {
                     self.select_space(None);
                 }
@@ -1387,7 +1390,7 @@ mod tests {
         let q = lib.applied.clone().unwrap();
         assert_eq!(q.folder, Some(scope.clone()));
         assert_eq!(q.space, None);
-        assert_eq!(lib.form.folder, Some((3, scope)));
+        assert_eq!(lib.form.folder, Some((Some(3), scope)));
         lib.select_space(Some(3));
         frame(&mut lib, &engine);
         let q = lib.applied.clone().unwrap();
@@ -1440,6 +1443,59 @@ mod tests {
     }
 
     #[test]
+    fn a_loaded_folder_opens_its_space_without_marking_it() {
+        use deepdive_core::query::FolderScope;
+        let engine = idle_engine();
+        let mut lib = library();
+        lib.spaces = vec![space(2, &[(9, "")]), space(3, &[(4, "a")]), space(5, &[(4, "a")])];
+        let scope = FolderScope::new(4, "a");
+        // a query with both a space and a folder: the folder wins, the first space that lists it is opened
+        lib.load_saved(&Query {
+            space: Some(2),
+            folder: Some(scope.clone()),
+            ..Query::default()
+        });
+        assert_eq!(lib.form.space, None);
+        assert_eq!(lib.form.folder, Some((Some(2), scope.clone())));
+        lib.load_saved(&Query {
+            folder: Some(scope.clone()),
+            ..Query::default()
+        });
+        assert_eq!(
+            lib.form.folder,
+            Some((Some(3), scope.clone())),
+            "first space with the folder"
+        );
+        assert_eq!((lib.form.space, lib.open_space), (None, Some(3)));
+        frame(&mut lib, &engine);
+        assert_eq!(lib.applied.as_ref().unwrap().folder, Some(scope.clone()));
+        // clicking it under space 5 does not mark it under space 3
+        lib.select_folder(5, scope.clone());
+        assert_eq!(lib.form.folder, Some((Some(5), scope)));
+        assert_eq!(lib.open_space, Some(5));
+    }
+
+    #[test]
+    fn a_loaded_folder_no_space_lists_is_searched_and_stays() {
+        use deepdive_core::query::FolderScope;
+        let engine = idle_engine();
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = library();
+        lib.spaces = vec![space(3, &[(9, "")])];
+        let scope = FolderScope::new(4, "a");
+        lib.load_saved(&Query {
+            folder: Some(scope.clone()),
+            ..Query::default()
+        });
+        assert_eq!(lib.form.folder, Some((None, scope.clone())));
+        assert_eq!(lib.open_space, None);
+        frame(&mut lib, &engine);
+        assert_eq!(lib.applied.as_ref().unwrap().folder, Some(scope.clone()));
+        lib.handle(Reply::Spaces(Ok(vec![space(3, &[(9, "")])])), &cat, Instant::now());
+        assert_eq!(lib.form.folder, Some((None, scope)), "a later spaces answer keeps it");
+    }
+
+    #[test]
     fn reset_keeps_folder() {
         use deepdive_core::query::FolderScope;
         let mut lib = library();
@@ -1447,7 +1503,7 @@ mod tests {
         lib.form.text = "x".into();
         lib.reset_form();
         assert_eq!(lib.form.text, "");
-        assert_eq!(lib.form.folder, Some((3, FolderScope::new(4, "a"))));
+        assert_eq!(lib.form.folder, Some((Some(3), FolderScope::new(4, "a"))));
         assert!(!lib.has_filters(), "the folder is not a filter of the form");
     }
 
