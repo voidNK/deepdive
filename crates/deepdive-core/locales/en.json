@@ -446,6 +446,7 @@
   "conn.anthropic.key": "API key",
   "conn.secret.loading": "Reading the keychain …",
   "conn.secret.unavailable": "The system keychain is not available ({error}). Nothing can be saved here; deepdive does not keep passwords or keys anywhere else.",
+  "conn.secret.not_removed": "The stored secret could not be removed from the keychain. It is still kept there.",
   "conn.secret.stored": "Saved",
   "conn.secret.replace": "Replace",
   "conn.secret.remove": "Remove",

@@ -322,6 +322,9 @@ impl Library {
         self.counts.clear();
         self.all_count = None;
         self.folder_counts.clear();
+        self.stats = None;
+        self.stats_gen += 1;
+        self.stats_loading = false;
         self.facets.clear();
         self.spaces_known = false;
         self.results.clear();
@@ -627,7 +630,8 @@ impl Library {
 
     pub fn load_saved(&mut self, q: &Query) {
         let mut form = SearchForm::from_query(q);
-        // highlight the folder under the first space that has it (without one it is still searched, no highlight)
+        // highlight the folder under the first space that has it; no space lists it: "All files" (like a removed
+        // folder). Before the spaces are known it waits for them (see `Reply::Spaces`).
         if let Some((under, scope)) = &mut form.folder {
             if under.is_none() {
                 *under = self.spaces.iter().find(|s| has_folder(s, scope)).map(|s| s.id);
@@ -635,6 +639,8 @@ impl Library {
             // that space is shown open, not marked
             if under.is_some() {
                 self.open_space = *under;
+            } else if self.spaces_known {
+                form.folder = None;
             }
         }
         self.replace_form(form);
@@ -710,7 +716,17 @@ impl Library {
                 let folder_gone = self.form.folder.as_ref().is_some_and(|(under, scope)| {
                     under.is_some_and(|u| !spaces.iter().any(|s| s.id == u && has_folder(s, scope)))
                 });
-                if space_gone || folder_gone {
+                // a loaded folder that waited for the spaces: under the first that lists it, or "All files"
+                let mut unplaced_gone = false;
+                if let Some((under @ None, scope)) = &mut self.form.folder {
+                    *under = spaces.iter().find(|s| has_folder(s, scope)).map(|s| s.id);
+                    if under.is_some() {
+                        self.open_space = *under;
+                    } else {
+                        unplaced_gone = true;
+                    }
+                }
+                if space_gone || folder_gone || unplaced_gone {
                     self.select_space(None);
                 }
                 self.spaces = spaces;
@@ -1562,23 +1578,64 @@ mod tests {
     }
 
     #[test]
-    fn a_loaded_folder_no_space_lists_is_searched_and_stays() {
+    fn a_loaded_folder_no_space_lists_falls_back_to_all() {
+        use deepdive_core::query::FolderScope;
+        let engine = idle_engine();
+        let mut lib = library();
+        lib.spaces = vec![space(3, &[(9, "")])];
+        lib.spaces_known = true;
+        lib.select_folder(3, FolderScope::new(9, ""));
+        frame(&mut lib, &engine);
+        lib.load_saved(&Query {
+            folder: Some(FolderScope::new(4, "a")),
+            ..Query::default()
+        });
+        assert_eq!((lib.form.folder.clone(), lib.form.space), (None, None));
+        frame(&mut lib, &engine);
+        let q = lib.applied.clone().unwrap();
+        assert_eq!((q.folder, q.space), (None, None), "a search for everything ran");
+    }
+
+    #[test]
+    fn a_loaded_folder_waits_for_the_spaces_then_falls_back() {
         use deepdive_core::query::FolderScope;
         let engine = idle_engine();
         let cat = Catalog::load(deepdive_core::i18n::Lang::En);
-        let mut lib = library();
-        lib.spaces = vec![space(3, &[(9, "")])];
         let scope = FolderScope::new(4, "a");
-        lib.load_saved(&Query {
+        let q = Query {
             folder: Some(scope.clone()),
             ..Query::default()
-        });
-        assert_eq!(lib.form.folder, Some((None, scope.clone())));
-        assert_eq!(lib.open_space, None);
+        };
+        let mut lib = library();
+        lib.select_folder(3, FolderScope::new(9, ""));
         frame(&mut lib, &engine);
-        assert_eq!(lib.applied.as_ref().unwrap().folder, Some(scope.clone()));
+        lib.load_saved(&q);
+        assert_eq!(
+            lib.form.folder,
+            Some((None, scope.clone())),
+            "kept until the spaces are known"
+        );
         lib.handle(Reply::Spaces(Ok(vec![space(3, &[(9, "")])])), &cat, Instant::now());
-        assert_eq!(lib.form.folder, Some((None, scope)), "a later spaces answer keeps it");
+        assert_eq!((lib.form.folder.clone(), lib.form.space), (None, None));
+        frame(&mut lib, &engine);
+        assert_eq!(lib.applied.as_ref().unwrap().folder, None);
+        // a space that lists it takes it in
+        let mut lib = library();
+        lib.load_saved(&q);
+        lib.handle(Reply::Spaces(Ok(vec![space(3, &[(4, "a")])])), &cat, Instant::now());
+        assert_eq!(lib.form.folder, Some((Some(3), scope)));
+        assert_eq!(lib.open_space, Some(3));
+    }
+
+    #[test]
+    fn a_store_switch_clears_the_statistics() {
+        let mut lib = library();
+        lib.request_stats();
+        lib.stats = Some(Err("x".into()));
+        lib.request_stats();
+        lib.store_changed();
+        assert!(lib.stats.is_none());
+        assert!(!lib.stats_loading());
     }
 
     #[test]

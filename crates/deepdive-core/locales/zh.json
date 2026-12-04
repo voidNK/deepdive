@@ -447,6 +447,7 @@
   "conn.anthropic.key": "API 密钥",
   "conn.secret.loading": "正在读取钥匙串 …",
   "conn.secret.unavailable": "系统钥匙串不可用 ({error})。此处无法保存任何内容；deepdive 不会将密码或密钥保存在其他任何地方。",
+  "conn.secret.not_removed": "无法从钥匙串中删除已保存的内容。它仍保存在那里。",
   "conn.secret.stored": "已保存",
   "conn.secret.replace": "替换",
   "conn.secret.remove": "移除",

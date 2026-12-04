@@ -532,6 +532,18 @@ impl App {
     }
 
     pub(crate) fn set_mail_security(&mut self, security: deepdive_core::config::MailSecurity) {
+        use deepdive_core::config::MailSecurity;
+        // the standard port follows the choice: 587 for STARTTLS, 465 for TLS (any other port was chosen on purpose)
+        let typed = crate::settings::parse_port(&self.settings.connections.mail_port);
+        let port = match (security, typed) {
+            (MailSecurity::Tls, Some(587)) => Some(465),
+            (MailSecurity::StartTls, Some(465)) => Some(587),
+            _ => None,
+        };
+        if let Some(port) = port {
+            self.cfg.mail.port = port;
+            self.settings.connections.mail_port = port.to_string();
+        }
         self.cfg.mail.security = security;
         self.save_config();
     }
@@ -1240,6 +1252,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         app
+    }
+
+    #[test]
+    fn switching_the_mail_security_moves_the_standard_port() {
+        use deepdive_core::config::MailSecurity::{StartTls, Tls};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::for_test(Dirs::in_dir(tmp.path()), test_cfg());
+        assert_eq!((app.cfg.mail.port, app.cfg.mail.security), (587, StartTls));
+        app.set_mail_security(Tls);
+        assert_eq!(app.cfg.mail.port, 465);
+        assert_eq!(app.settings.connections.mail_port, "465");
+        app.set_mail_security(StartTls);
+        assert_eq!(app.cfg.mail.port, 587);
+        assert_eq!(app.settings.connections.mail_port, "587");
+        // a port chosen by hand stays
+        app.cfg.mail.port = 2525;
+        app.settings.connections.mail_port = "2525".into();
+        app.set_mail_security(Tls);
+        assert_eq!(
+            (app.cfg.mail.port, app.settings.connections.mail_port.as_str()),
+            (2525, "2525")
+        );
     }
 
     #[test]

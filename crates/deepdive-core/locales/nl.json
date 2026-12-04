@@ -447,6 +447,7 @@
   "conn.anthropic.key": "API-sleutel",
   "conn.secret.loading": "Sleutelhanger wordt gelezen …",
   "conn.secret.unavailable": "De sleutelhanger van het systeem is niet beschikbaar ({error}). Hier kan niets worden opgeslagen; deepdive bewaart wachtwoorden en sleutels nergens anders.",
+  "conn.secret.not_removed": "Het opgeslagen geheim kon niet uit de sleutelhanger worden verwijderd. Het staat er nog steeds in.",
   "conn.secret.stored": "Opgeslagen",
   "conn.secret.replace": "Vervangen",
   "conn.secret.remove": "Verwijderen",

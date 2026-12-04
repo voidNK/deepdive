@@ -447,6 +447,7 @@
   "conn.anthropic.key": "Chave de API",
   "conn.secret.loading": "A ler o porta-chaves …",
   "conn.secret.unavailable": "O porta-chaves do sistema não está disponível ({error}). Nada pode ser guardado aqui; o deepdive não guarda palavras-passe nem chaves em nenhum outro lugar.",
+  "conn.secret.not_removed": "Não foi possível remover do porta-chaves o segredo guardado. Continua lá guardado.",
   "conn.secret.stored": "Guardado",
   "conn.secret.replace": "Substituir",
   "conn.secret.remove": "Remover",

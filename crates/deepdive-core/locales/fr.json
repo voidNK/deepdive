@@ -447,6 +447,7 @@
   "conn.anthropic.key": "Clé API",
   "conn.secret.loading": "Lecture du trousseau …",
   "conn.secret.unavailable": "Le trousseau du système n'est pas disponible ({error}). Rien ne peut être enregistré ici ; deepdive ne conserve les mots de passe et les clés nulle part ailleurs.",
+  "conn.secret.not_removed": "Le secret enregistré n'a pas pu être supprimé du trousseau. Il y reste conservé.",
   "conn.secret.stored": "Enregistré",
   "conn.secret.replace": "Remplacer",
   "conn.secret.remove": "Supprimer",

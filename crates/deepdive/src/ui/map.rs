@@ -14,6 +14,7 @@ use eframe::egui::{
 use walkers::sources::Attribution;
 use walkers::{Map, Projector, Tiles, lat_lon};
 
+use super::SettingsPage;
 use crate::app::{App, View};
 use crate::form::GpsMode;
 use crate::library::Library;
@@ -64,6 +65,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.label(cat.tr("map.tiles_off"));
             if ui.button(cat.tr("view.settings")).clicked() {
                 app.view = View::Settings;
+                app.settings_page = SettingsPage::Map;
             }
         });
     }

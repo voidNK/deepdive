@@ -41,7 +41,10 @@ fn with_count(name: &str, count: Option<u64>) -> String {
 
 fn spaces(lib: &mut Library, cat: &Catalog, withheld: &[(RootId, u64)], ui: &mut egui::Ui) {
     let all = with_count(cat.tr("space.all"), lib.all_count);
-    if ui.selectable_label(lib.form.space.is_none(), all).clicked() {
+    if ui
+        .selectable_label(lib.form.space.is_none() && lib.form.folder.is_none(), all)
+        .clicked()
+    {
         lib.select_space(None);
     }
     for space in lib.spaces.clone() {

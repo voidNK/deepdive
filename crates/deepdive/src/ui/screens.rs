@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, Align, Layout};
 
+use super::SettingsPage;
 use crate::app::{App, View};
 use crate::startup::{REASON_REJECTED, StoreState};
 
@@ -103,6 +104,7 @@ pub fn failed(app: &mut App, ui: &mut egui::Ui) {
         app.reopen();
     } else if settings {
         app.view = View::Settings;
+        app.settings_page = SettingsPage::Storage;
     } else if use_sqlite {
         app.use_local_sqlite();
     }

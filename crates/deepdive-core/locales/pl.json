@@ -447,6 +447,7 @@
   "conn.anthropic.key": "Klucz API",
   "conn.secret.loading": "Odczytywanie pęku kluczy …",
   "conn.secret.unavailable": "Pęk kluczy systemu jest niedostępny ({error}). Nie można tu niczego zapisać; deepdive nie przechowuje haseł ani kluczy nigdzie indziej.",
+  "conn.secret.not_removed": "Nie udało się usunąć zapisanego sekretu z pęku kluczy. Nadal jest tam przechowywany.",
   "conn.secret.stored": "Zapisano",
   "conn.secret.replace": "Zastąp",
   "conn.secret.remove": "Usuń",

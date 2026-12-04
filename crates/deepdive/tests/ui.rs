@@ -1152,6 +1152,21 @@ fn map_view_shows_clusters_without_tiles() {
 }
 
 #[test]
+fn map_notice_settings_button_opens_the_map_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_gps(&mut h, &dir);
+    open_map(&mut h);
+    // the notice's button comes after the view switcher's
+    h.get_all_by_label("Settings").last().unwrap().click();
+    h.run();
+    h.set_size(eframe::egui::vec2(1440.0, 2000.0));
+    h.run();
+    assert!(h.query_by_label("Load map tiles from the internet").is_some());
+}
+
+#[test]
 fn click_single_point_selects_file() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = sample_dir(tmp.path());
@@ -2044,6 +2059,11 @@ fn clicking_a_folder_selects_it() {
     assert_eq!(lib.form.space, None, "the space is not selected any more");
     let (under, scope) = lib.form.folder.clone().unwrap();
     assert_eq!((under, scope.sub_path.as_str()), (Some(space), ""));
+    let all_files = h.get_by_label_contains("All files");
+    assert!(
+        all_files.accesskit_node().toggled() != Some(Toggled::True),
+        "\"All files\" is not highlighted"
+    );
     assert!(h.get_by_label(&folder).accesskit_node().toggled() == Some(Toggled::True));
     assert!(h.get_by_label("Familie (3)").accesskit_node().toggled() != Some(Toggled::True));
     assert_eq!(h.state().lib.total(), Some(3), "the hits are the folder's files");
@@ -2115,6 +2135,37 @@ fn statistics_without_an_open_index_say_so() {
     assert!(h.query_by_label("Statistics need an open index.").is_some());
     assert!(!h.state().lib.stats_loading(), "nothing is asked without an index");
     assert!(h.query_by_label("Working \u{2026}").is_none());
+}
+
+#[test]
+fn the_error_screens_settings_button_opens_the_storage_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        language: Some("en".into()),
+        scan_on_start: false,
+        backend: deepdive_core::config::Backend::Postgres,
+        postgres: Some(deepdive_core::config::PgConfig {
+            host: "127.0.0.1".into(),
+            port: 1,
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
+    let app = App::for_test(Dirs::in_dir(tmp.path()), cfg);
+    let mut h = Harness::builder()
+        .with_size([1440.0, 2000.0])
+        .with_context_setup(egui_extras::install_image_loaders)
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app);
+    step_until(&mut h, "the error screen", |h| {
+        h.query_by_role_and_label(Role::Button, "Settings").is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run();
+    h.run();
+    assert!(
+        h.query_by_label_contains("Current storage").is_some(),
+        "the storage page is open"
+    );
 }
 
 // ---- connections --------------------------------------------------------------------------------------------

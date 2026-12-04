@@ -447,6 +447,7 @@
   "conn.anthropic.key": "API anahtarı",
   "conn.secret.loading": "Anahtar zinciri okunuyor …",
   "conn.secret.unavailable": "Sistem anahtar zinciri kullanılamıyor ({error}). Burada hiçbir şey kaydedilemez; deepdive parolaları ve anahtarları başka hiçbir yerde saklamaz.",
+  "conn.secret.not_removed": "Kayıtlı gizli bilgi anahtar zincirinden kaldırılamadı. Hâlâ orada duruyor.",
   "conn.secret.stored": "Kaydedildi",
   "conn.secret.replace": "Değiştir",
   "conn.secret.remove": "Kaldır",

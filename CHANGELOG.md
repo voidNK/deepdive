@@ -5,7 +5,7 @@
 - Folder selection: the folders of a space can be selected one by one in the left column; the search then covers
   only that folder and its subfolders. Saved searches remember the folder; searches saved by 0.1.0 load unchanged.
 - Settings split into pages (General, Indexing, Map, Tools, Storage, Connections, Statistics, Info) that also fit
-  narrower windows; text fields are saved shortly after typing or when the field is left.
+  narrower windows.
 - Statistics page: files, photos, videos, errors, pending metadata and thumbnails, sizes of the index, the
   thumbnails and the map cache, the last index run, and a table of the indexed folders.
 - Connections page: outgoing mail (SMTP with STARTTLS, TLS or, with a warning, no encryption), a local Ollama server

@@ -223,7 +223,8 @@ pub fn smtp_check(cfg: &MailConfig, password: &str, timeout: Duration) -> Result
     }
     let (cfg, secret) = (cfg.clone(), password.to_string());
     let (tx, rx) = mpsc::channel();
-    // The socket timeouts bound every single step; the channel bounds the whole (a TLS handshake has no timeout).
+    // The socket timeouts bound every single step (lettre sets them before the first read, which also drives the lazy
+    // rustls handshake); the channel bounds the whole.
     std::thread::spawn(move || {
         let _ = tx.send(smtp_session(&cfg, &secret, timeout).map_err(|e| e.without(&secret)));
     });
@@ -252,13 +253,17 @@ fn smtp_error(e: lettre::transport::smtp::Error) -> CheckError {
     } else if let Some(code) = e.status() {
         // only the code: the server's text may quote anything back
         match code.to_string().as_str() {
-            "535" => CheckError::Auth,
+            // 535 login refused; 534 / 530: login not accepted (an app password or another method is required)
+            "535" | "534" | "530" => CheckError::Auth,
             code => CheckError::Other(format!("the server answered {code}")),
         }
     } else if e.is_tls() {
         CheckError::Tls(e.to_string())
-    } else if e.is_client() || e.is_response() {
-        CheckError::Other(e.to_string())
+    } else if e.is_response() {
+        // fixed texts: the message of these may carry server text (which may echo the AUTH data)
+        CheckError::Other("the server's answer was not understood".into())
+    } else if e.is_client() {
+        CheckError::Other("no usable login method".into())
     } else {
         CheckError::Network(e.to_string())
     }
@@ -286,9 +291,17 @@ fn smtp_session(cfg: &MailConfig, password: &str, timeout: Duration) -> Result<(
         }
     }
     let credentials = Credentials::new(cfg.user.clone(), password.to_string());
-    if let Err(e) = conn.auth(&[Mechanism::Plain, Mechanism::Login], &credentials) {
-        conn.abort();
-        return Err(smtp_error(e));
+    match conn.auth(&[Mechanism::Plain, Mechanism::Login], &credentials) {
+        // only 235 means "authenticated"; any other positive answer is not a login
+        Ok(reply) if reply.code().to_string() == "235" => {}
+        Ok(_) => {
+            conn.abort();
+            return Err(CheckError::Auth);
+        }
+        Err(e) => {
+            conn.abort();
+            return Err(smtp_error(e));
+        }
     }
     // logged in: that is the check; a failing goodbye does not change it
     let _ = conn.quit();
@@ -370,6 +383,7 @@ mod tests {
             mechanisms: mechanisms.into(),
             // a careless server quoting the password back
             reject_text: format!("bad credentials ({PASSWORD})"),
+            accept_line: "235 2.7.0 Authentication successful".into(),
         })
     }
 
@@ -511,6 +525,37 @@ mod tests {
     }
 
     #[test]
+    fn smtp_needs_a_235_to_count_as_logged_in() {
+        for mechanisms in ["PLAIN LOGIN", "LOGIN"] {
+            let server = SmtpServer::start(SmtpOptions {
+                user: "me@example.org".into(),
+                password: PASSWORD.into(),
+                mechanisms: mechanisms.into(),
+                reject_text: String::new(),
+                accept_line: "250 OK".into(),
+            });
+            let r = smtp_check(&mail(server.port, MailSecurity::None), PASSWORD, SHORT);
+            assert_eq!(r, Err(CheckError::Auth), "{mechanisms}");
+        }
+    }
+
+    #[test]
+    fn without_scrubs_the_secret_from_every_text() {
+        for e in [
+            CheckError::Network("a pw-SECRET-4711 b".into()),
+            CheckError::Tls("pw-SECRET-4711".into()),
+            CheckError::Other("x pw-SECRET-4711 pw-SECRET-4711".into()),
+        ] {
+            let clean = e.without(PASSWORD);
+            assert!(!format!("{clean:?}").contains(PASSWORD), "{clean:?}");
+        }
+        assert_eq!(
+            CheckError::Other("x pw y".into()).without("pw"),
+            CheckError::Other("x *** y".into())
+        );
+    }
+
+    #[test]
     fn smtp_sends_no_mail() {
         let server = smtp_server("PLAIN LOGIN");
         smtp_check(&mail(server.port, MailSecurity::None), PASSWORD, SHORT).unwrap();
@@ -565,6 +610,7 @@ mod tests {
             password: "other".into(),
             mechanisms: "PLAIN".into(),
             reject_text: format!("rejected {PASSWORD}"),
+            accept_line: "235 2.7.0 Authentication successful".into(),
         });
         errors.push(smtp_check(&mail(server.port, MailSecurity::None), PASSWORD, SHORT).unwrap_err());
         let server = smtp_server("CRAM-MD5");

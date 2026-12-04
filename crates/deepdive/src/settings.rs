@@ -532,6 +532,8 @@ pub enum SecretStatus {
     Missing,
     /// The keychain cannot be used; the reason as it said it.
     Unavailable(String),
+    /// Deleting did not take: the secret is still in the keychain.
+    NotRemoved,
 }
 
 /// One secret of the page: its status and the hidden field it is typed into.
@@ -662,7 +664,7 @@ impl ConnectionsForm {
     }
 
     /// Takes the valid text fields over into `cfg`; true when something changed.
-    pub fn apply(&self, cfg: &mut Config) -> bool {
+    pub fn apply(&mut self, cfg: &mut Config) -> bool {
         let before = (cfg.mail.clone(), cfg.ollama.url.clone());
         cfg.mail.host = self.mail_host.trim().to_string();
         if let Some(port) = parse_port(&self.mail_port) {
@@ -671,8 +673,14 @@ impl ConnectionsForm {
         cfg.mail.user = self.mail_user.trim().to_string();
         cfg.mail.from_address = self.mail_from_address.trim().to_string();
         cfg.mail.from_name = self.mail_from_name.trim().to_string();
-        if let Some(url) = parse_ollama_url(&self.ollama_url) {
-            cfg.ollama.url = url;
+        let new_url = parse_ollama_url(&self.ollama_url);
+        if let Some(url) = &new_url {
+            if *url != cfg.ollama.url {
+                // the models and the verdict belong to the old address
+                self.ollama_models = None;
+                self.ollama_check = CheckSlot::default();
+            }
+            cfg.ollama.url = url.clone();
         }
         before != (cfg.mail.clone(), cfg.ollama.url.clone())
     }
@@ -688,6 +696,17 @@ impl ConnectionsForm {
         }
         if parse_ollama_url(&self.ollama_url).is_some() {
             self.ollama_url = cfg.ollama.url.clone();
+        }
+    }
+
+    /// The page is left: a keychain that was not usable is asked again the next time it is opened (a locked keychain
+    /// may have been unlocked since).
+    pub fn forget_unavailable(&mut self) {
+        for kind in [SecretKind::Smtp, SecretKind::Anthropic] {
+            let slot = self.secret(kind);
+            if slot.rx.is_none() && matches!(slot.status, SecretStatus::Unavailable(_) | SecretStatus::NotRemoved) {
+                slot.status = SecretStatus::Unknown;
+            }
         }
     }
 
@@ -750,7 +769,7 @@ impl ConnectionsForm {
                     "the {} secret is still in the keychain after deleting it",
                     kind.account()
                 );
-                SecretStatus::Unavailable("the stored secret could not be removed".into())
+                SecretStatus::NotRemoved
             }
             Err(e) => SecretStatus::Unavailable(e),
         };
@@ -1497,12 +1516,55 @@ mod tests {
         f.anthropic.status = SecretStatus::Stored;
         f.remove_secret(SecretKind::Anthropic, &StickySecrets);
         assert!(
-            matches!(f.anthropic.status, SecretStatus::Unavailable(_)),
+            f.anthropic.status == SecretStatus::NotRemoved,
             "not reported as removed: {:?}",
             f.anthropic.status
         );
         f.smtp.status = SecretStatus::Stored;
         f.remove_secret(SecretKind::Smtp, &Memory::unavailable("locked"));
         assert_eq!(f.smtp.status, SecretStatus::Unavailable("locked".into()));
+    }
+
+    #[test]
+    fn an_unusable_keychain_is_asked_again_after_leaving_the_page() {
+        let memory = Arc::new(Memory::unavailable("locked"));
+        let secrets: Arc<dyn Secrets> = memory;
+        let mut f = connections(&Config::default());
+        f.load_secrets(&secrets);
+        let start = Instant::now();
+        while f.smtp.status == SecretStatus::Unknown || f.anthropic.status == SecretStatus::Unknown {
+            f.poll();
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(f.smtp.status, SecretStatus::Unavailable("locked".into()));
+        f.anthropic.status = SecretStatus::NotRemoved;
+        f.smtp.status = SecretStatus::Stored;
+        f.forget_unavailable();
+        assert_eq!(
+            f.anthropic.status,
+            SecretStatus::Unknown,
+            "asked again when the page opens"
+        );
+        assert_eq!(f.smtp.status, SecretStatus::Stored, "a known state stays");
+        f.load_secrets(&secrets);
+        assert!(f.anthropic.rx.is_some(), "the keychain is probed again");
+    }
+
+    #[test]
+    fn a_new_ollama_address_drops_the_old_models_and_verdict() {
+        let mut cfg = Config::default();
+        let mut f = connections(&cfg);
+        f.ollama_models = Some(vec![Model {
+            id: "llava".into(),
+            name: "llava".into(),
+        }]);
+        f.ollama_check.result = Some(Ok(1));
+        assert!(!f.apply(&mut cfg));
+        assert!(f.ollama_models.is_some(), "same address: kept");
+        f.ollama_url = "http://nas:11434".into();
+        assert!(f.apply(&mut cfg));
+        assert!(f.ollama_models.is_none());
+        assert_eq!(f.ollama_check.result, None);
     }
 }

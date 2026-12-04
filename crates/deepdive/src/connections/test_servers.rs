@@ -106,6 +106,8 @@ pub struct SmtpOptions {
     pub mechanisms: String,
     /// Text of the 535 answer (a server might quote anything back).
     pub reject_text: String,
+    /// The reply to a correct login (`235 ...` normally).
+    pub accept_line: String,
 }
 
 impl SmtpServer {
@@ -144,7 +146,7 @@ fn serve_smtp(stream: TcpStream, opts: &SmtpOptions, log: &Mutex<Vec<String>>) {
     };
     let verdict = |user: &str, pass: &str| {
         if user == opts.user && pass == opts.password {
-            "235 2.7.0 Authentication successful\r\n".to_string()
+            format!("{}\r\n", opts.accept_line)
         } else {
             format!("535 5.7.8 {}\r\n", opts.reject_text)
         }

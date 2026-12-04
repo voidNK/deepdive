@@ -33,6 +33,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         connections::forget_secret_edits(ui.ctx());
         app.settings.connections.smtp.input.clear();
         app.settings.connections.anthropic.input.clear();
+        app.settings.connections.forget_unavailable();
     }
     match &app.state {
         StoreState::Ready(_) => library(app, ui),

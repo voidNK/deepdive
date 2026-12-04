@@ -241,8 +241,11 @@ fn secret_field(
         SecretStatus::Unknown => {
             ui.weak(cat.tr("conn.secret.loading"));
         }
-        SecretStatus::Unavailable(error) => {
-            let error = error.clone();
+        status @ (SecretStatus::Unavailable(_) | SecretStatus::NotRemoved) => {
+            let message = match status {
+                SecretStatus::Unavailable(error) => cat.trf("conn.secret.unavailable", &[("error", error)]),
+                _ => cat.tr("conn.secret.not_removed").to_string(),
+            };
             ui.vertical(|ui| {
                 ui.add_enabled(
                     false,
@@ -252,10 +255,7 @@ fn secret_field(
                         .desired_width(field_width(ui)),
                 )
                 .labelled_by(label);
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    cat.trf("conn.secret.unavailable", &[("error", &error)]),
-                );
+                ui.colored_label(ui.visuals().error_fg_color, message);
             });
         }
         SecretStatus::Stored if !slot.replacing => {

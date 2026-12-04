@@ -447,6 +447,7 @@
   "conn.anthropic.key": "API キー",
   "conn.secret.loading": "キーチェーンを読み込み中 …",
   "conn.secret.unavailable": "システムのキーチェーンを利用できません ({error})。ここには何も保存できません。deepdive はパスワードやキーを他の場所に保存しません。",
+  "conn.secret.not_removed": "保存されている情報をキーチェーンから削除できませんでした。まだそこに保存されています。",
   "conn.secret.stored": "保存済み",
   "conn.secret.replace": "置き換え",
   "conn.secret.remove": "削除",

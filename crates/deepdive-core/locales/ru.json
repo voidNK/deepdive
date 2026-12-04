@@ -447,6 +447,7 @@
   "conn.anthropic.key": "Ключ API",
   "conn.secret.loading": "Чтение связки ключей …",
   "conn.secret.unavailable": "Системная связка ключей недоступна ({error}). Здесь ничего нельзя сохранить; deepdive не хранит пароли и ключи где-либо ещё.",
+  "conn.secret.not_removed": "Не удалось удалить сохранённый секрет из связки ключей. Он по-прежнему хранится там.",
   "conn.secret.stored": "Сохранено",
   "conn.secret.replace": "Заменить",
   "conn.secret.remove": "Удалить",

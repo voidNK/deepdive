@@ -447,6 +447,7 @@
   "conn.anthropic.key": "Chiave API",
   "conn.secret.loading": "Lettura del portachiavi …",
   "conn.secret.unavailable": "Il portachiavi di sistema non è disponibile ({error}). Qui non si può salvare nulla; deepdive non conserva password o chiavi altrove.",
+  "conn.secret.not_removed": "Non è stato possibile rimuovere dal portachiavi il segreto salvato. È ancora conservato lì.",
   "conn.secret.stored": "Salvato",
   "conn.secret.replace": "Sostituisci",
   "conn.secret.remove": "Rimuovi",

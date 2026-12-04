@@ -446,6 +446,7 @@
   "conn.anthropic.key": "API-Schlüssel",
   "conn.secret.loading": "Schlüsselbund wird gelesen …",
   "conn.secret.unavailable": "Der Schlüsselbund des Systems ist nicht verfügbar ({error}). Hier kann nichts gespeichert werden; deepdive legt Passwörter und Schlüssel nirgendwo anders ab.",
+  "conn.secret.not_removed": "Das gespeicherte Geheimnis konnte nicht aus dem Schlüsselbund entfernt werden. Es ist weiterhin dort abgelegt.",
   "conn.secret.stored": "Gespeichert",
   "conn.secret.replace": "Ersetzen",
   "conn.secret.remove": "Entfernen",

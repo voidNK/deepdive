@@ -447,6 +447,7 @@
   "conn.anthropic.key": "Clave de API",
   "conn.secret.loading": "Leyendo el llavero …",
   "conn.secret.unavailable": "El llavero del sistema no está disponible ({error}). Aquí no se puede guardar nada; deepdive no guarda contraseñas ni claves en ningún otro sitio.",
+  "conn.secret.not_removed": "No se pudo eliminar del llavero el secreto guardado. Sigue almacenado allí.",
   "conn.secret.stored": "Guardado",
   "conn.secret.replace": "Reemplazar",
   "conn.secret.remove": "Quitar",
