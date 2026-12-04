@@ -319,6 +319,8 @@
   "settings.requeue": "Platzhalter-Vorschaubilder neu erzeugen",
   "settings.storage": "Speicher",
   "settings.info": "Info",
+  "settings.statistics": "Statistik",
+  "settings.connections": "Verbindungen",
   "settings.license": "Lizenz: Apache License 2.0 mit Commons-Clause-Bedingung (kein Verkauf).",
   "settings.about": "Über deepdive …",
   "storage.current.sqlite": "Aktueller Speicher: SQLite-Datei {path}",

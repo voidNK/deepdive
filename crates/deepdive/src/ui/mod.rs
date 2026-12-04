@@ -9,6 +9,7 @@ mod map;
 mod results;
 mod screens;
 mod settings;
+pub(crate) use settings::SettingsPage;
 mod sidebar;
 mod storage;
 mod top_bar;

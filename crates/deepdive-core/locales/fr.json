@@ -320,6 +320,8 @@
   "settings.requeue": "Régénérer les vignettes provisoires",
   "settings.storage": "Stockage",
   "settings.info": "Infos",
+  "settings.statistics": "Statistiques",
+  "settings.connections": "Connexions",
   "settings.license": "Licence : Apache License 2.0 avec la condition Commons Clause (pas de vente).",
   "settings.about": "À propos de deepdive …",
   "storage.current.sqlite": "Stockage actuel : fichier SQLite {path}",

@@ -320,6 +320,8 @@
   "settings.requeue": "Regenerar miniaturas provisórias",
   "settings.storage": "Armazenamento",
   "settings.info": "Informações",
+  "settings.statistics": "Estatísticas",
+  "settings.connections": "Conexões",
   "settings.license": "Licença: Apache License 2.0 com a condição Commons Clause (sem venda).",
   "settings.about": "Sobre o deepdive …",
   "storage.current.sqlite": "Armazenamento atual: ficheiro SQLite {path}",

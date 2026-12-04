@@ -71,6 +71,8 @@ pub struct App {
     /// The store the library's state (selection, held changes) belongs to; `None` after it was forgotten.
     lib_store: Option<OldStore>,
     pub(crate) view: View,
+    /// The page shown in the settings view (this session only).
+    pub(crate) settings_page: crate::ui::SettingsPage,
     /// Spaces, folders, saved searches, the search form and the live search.
     pub lib: Library,
     /// Indexing jobs, their progress and the schedule.
@@ -279,6 +281,7 @@ impl App {
             keychain_error: None,
             lib_store: None,
             view: View::Grid,
+            settings_page: Default::default(),
             lib,
             index: IndexDriver::default(),
             gallery: Gallery::default(),

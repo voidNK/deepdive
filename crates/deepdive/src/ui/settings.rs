@@ -11,21 +11,99 @@ use crate::app::App;
 use crate::settings::{Edited, INTERVALS, META_WORKERS, PickFor, THUMB_WORKERS, install_hint_key, parse_tile_url};
 use deepdive_core::config::TILE_CACHE_MB;
 
-const LABEL_WIDTH: f32 = 220.0;
-pub(super) const FIELD_WIDTH: f32 = 420.0;
+const LABEL_WIDTH: f32 = 190.0;
+pub(super) const FIELD_WIDTH: f32 = 320.0;
 
-/// The whole view, scrollable.
+/// The pages of the settings view, in the order of the list on the left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsPage {
+    #[default]
+    General,
+    Indexing,
+    Map,
+    Tools,
+    Storage,
+    Connections,
+    Statistics,
+    Info,
+}
+
+impl SettingsPage {
+    pub const ALL: [SettingsPage; 8] = [
+        Self::General,
+        Self::Indexing,
+        Self::Map,
+        Self::Tools,
+        Self::Storage,
+        Self::Connections,
+        Self::Statistics,
+        Self::Info,
+    ];
+
+    /// The catalog key of the page's name (list label and page title).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::General => "settings.general",
+            Self::Indexing => "settings.indexing",
+            Self::Map => "settings.map",
+            Self::Tools => "settings.tools",
+            Self::Storage => "settings.storage",
+            Self::Connections => "settings.connections",
+            Self::Statistics => "settings.statistics",
+            Self::Info => "settings.info",
+        }
+    }
+}
+
+const LIST_WIDTH: f32 = 130.0;
+
+/// The whole view: the list of pages on the left, the chosen page (scrollable) on the right.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     app.ensure_ui_cjk(ui.ctx());
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        ui.set_max_width(900.0);
-        general(app, ui);
-        indexing(app, ui);
-        tools(app, ui);
-        map(app, ui);
-        storage::show(app, ui);
-        info(app, ui);
+    let cat = app.cat;
+    let height = ui.available_height();
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(LIST_WIDTH, height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(LIST_WIDTH);
+                for page in SettingsPage::ALL {
+                    if ui
+                        .selectable_label(app.settings_page == page, cat.tr(page.key()))
+                        .clicked()
+                    {
+                        app.settings_page = page;
+                    }
+                }
+            },
+        );
+        ui.separator();
+        ui.vertical(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("settings-page")
+                .max_height(height)
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.set_max_width(900.0);
+                    match app.settings_page {
+                        SettingsPage::General => general(app, ui),
+                        SettingsPage::Indexing => indexing(app, ui),
+                        SettingsPage::Map => map(app, ui),
+                        SettingsPage::Tools => tools(app, ui),
+                        SettingsPage::Storage => storage::show(app, ui),
+                        SettingsPage::Connections => placeholder(app, ui, SettingsPage::Connections),
+                        SettingsPage::Statistics => placeholder(app, ui, SettingsPage::Statistics),
+                        SettingsPage::Info => info(app, ui),
+                    }
+                });
+        });
     });
+}
+
+/// A page whose content comes later: just its title.
+fn placeholder(app: &App, ui: &mut egui::Ui, page: SettingsPage) {
+    section(ui, app.cat.tr(page.key()));
 }
 
 /// A section title with some room above it.

@@ -320,6 +320,8 @@
   "settings.requeue": "Utwórz ponownie miniatury zastępcze",
   "settings.storage": "Magazyn",
   "settings.info": "Informacje",
+  "settings.statistics": "Statystyki",
+  "settings.connections": "Połączenia",
   "settings.license": "Licencja: Apache License 2.0 z warunkiem Commons Clause (bez sprzedaży).",
   "settings.about": "O programie deepdive …",
   "storage.current.sqlite": "Bieżący magazyn: plik SQLite {path}",

@@ -320,6 +320,8 @@
   "settings.requeue": "Regenerar miniaturas de marcador",
   "settings.storage": "Almacenamiento",
   "settings.info": "Información",
+  "settings.statistics": "Estadísticas",
+  "settings.connections": "Conexiones",
   "settings.license": "Licencia: Apache License 2.0 con la condición Commons Clause (sin venta).",
   "settings.about": "Acerca de deepdive …",
   "storage.current.sqlite": "Almacenamiento actual: archivo SQLite {path}",

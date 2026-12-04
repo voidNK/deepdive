@@ -320,6 +320,8 @@
   "settings.requeue": "Yer tutucu küçük resimleri yeniden oluştur",
   "settings.storage": "Depolama",
   "settings.info": "Bilgi",
+  "settings.statistics": "İstatistikler",
+  "settings.connections": "Bağlantılar",
   "settings.license": "Lisans: Commons Clause koşuluyla Apache License 2.0 (satış yok).",
   "settings.about": "deepdive hakkında …",
   "storage.current.sqlite": "Geçerli depolama: SQLite dosyası {path}",

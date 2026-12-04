@@ -320,6 +320,8 @@
   "settings.requeue": "Rigenera le anteprime segnaposto",
   "settings.storage": "Archivio",
   "settings.info": "Info",
+  "settings.statistics": "Statistiche",
+  "settings.connections": "Connessioni",
   "settings.license": "Licenza: Apache License 2.0 con la condizione Commons Clause (nessuna vendita).",
   "settings.about": "Informazioni su deepdive …",
   "storage.current.sqlite": "Archivio attuale: file SQLite {path}",

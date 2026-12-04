@@ -753,6 +753,19 @@ fn harness_in(base: &Path, language: &str) -> Harness<'static, App> {
         .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app)
 }
 
+/// Opens a page of the settings: the entry of the list is the lowest button of that name (a view switcher of the
+/// same name sits in the bar above it).
+fn settings_page(h: &mut Harness<'static, App>, label: &str) {
+    h.get_all_by_role_and_label(Role::Button, label)
+        .max_by(|a, b| {
+            let y = |n: &egui_kittest::Node| n.accesskit_node().bounding_box().map_or(0.0, |r| r.y0);
+            y(a).total_cmp(&y(b))
+        })
+        .unwrap_or_else(|| panic!("no settings page {label}"))
+        .click();
+    h.run();
+}
+
 /// Waits until the saved config satisfies `check`.
 fn saved_config(h: &mut Harness<'static, App>, base: &Path, check: impl Fn(&Config) -> bool) {
     let file = Dirs::in_dir(base).config_file;
@@ -799,6 +812,46 @@ fn theme_switch_applies_immediately() {
 }
 
 #[test]
+fn settings_pages_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    h.get_by_label("Settings").click();
+    h.run();
+    // the General page is the first one
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, "Language").is_some(),
+        "the language box on the General page"
+    );
+    assert!(h.query_by_label("SQLite file").is_none(), "no storage content yet");
+    settings_page(&mut h, "Storage");
+    assert!(h.query_by_label("SQLite file").is_some(), "the storage page");
+    assert!(
+        !h.query_by_role_and_label(Role::ComboBox, "Language").is_some(),
+        "the language box is gone"
+    );
+}
+
+#[test]
+fn settings_page_survives_view_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    h.get_by_label("Settings").click();
+    h.run();
+    settings_page(&mut h, "Map");
+    assert!(h.query_by_label("Load map tiles from the internet").is_some());
+    h.get_by_label("Grid").click();
+    h.run();
+    h.get_by_label("Settings").click();
+    h.run();
+    assert!(
+        h.query_by_label("Load map tiles from the internet").is_some(),
+        "still the Map page"
+    );
+}
+
+#[test]
 fn map_setting_is_off_by_default_and_saves() {
     let tmp = tempfile::tempdir().unwrap();
     let mut h = harness(tmp.path());
@@ -811,9 +864,11 @@ fn map_setting_is_off_by_default_and_saves() {
         !Config::load(&Dirs::in_dir(tmp.path()).config_file).is_ok_and(|c| c.map_enabled),
         "off by default"
     );
+    settings_page(&mut h, "Map");
     h.get_by_label("Load map tiles from the internet").click();
     h.run();
     saved_config(&mut h, tmp.path(), |c| c.map_enabled);
+    settings_page(&mut h, "General");
     h.get_by_label("Check for updates at startup").click();
     h.run();
     saved_config(&mut h, tmp.path(), |c| !c.check_updates);
@@ -831,16 +886,10 @@ fn move_index_to_another_sqlite_file_and_keep_the_old_one() {
     h.run();
     // tall enough that the whole settings page is visible
     h.set_size(eframe::egui::vec2(1440.0, 2000.0));
+    settings_page(&mut h, "Storage");
     h.get_by_label("SQLite file").click();
     h.run();
-    // the lowest "Browse …" belongs to the storage section (above it: ffprobe and ffmpeg)
-    h.get_all_by_label("Browse …")
-        .max_by(|a, b| {
-            let y = |n: &egui_kittest::Node| n.accesskit_node().bounding_box().map_or(0.0, |r| r.y0);
-            y(a).total_cmp(&y(b))
-        })
-        .unwrap()
-        .click();
+    h.get_by_label("Browse …").click();
     let target = other.join("deepdive.sqlite");
     let shown = target.display().to_string();
     step_until(&mut h, "the picked folder", |h| {
@@ -1176,10 +1225,18 @@ fn map_tiles_follow_the_settings_and_only_exist_when_on() {
     h.run();
     h.get_by_label("Settings").click();
     h.run();
+    settings_page(&mut h, "Map");
     h.get_by_role_and_label(Role::CheckBox, "Load map tiles from the internet")
         .click();
     h.run();
-    h.get_by_role_and_label(Role::Button, "Map").click();
+    // the view switcher is the highest "Map" button (the settings list has one too)
+    h.get_all_by_role_and_label(Role::Button, "Map")
+        .min_by(|a, b| {
+            let y = |n: &egui_kittest::Node| n.accesskit_node().bounding_box().map_or(0.0, |r| r.y0);
+            y(a).total_cmp(&y(b))
+        })
+        .unwrap()
+        .click();
     h.run();
     assert!(h.state().lib.map.tiles.is_some());
     assert!(h.query_by_label_contains("OpenStreetMap contributors").is_some());
@@ -1322,6 +1379,7 @@ fn demo_title_and_disabled_open() {
     h.run();
     h.set_size(eframe::egui::vec2(1440.0, 2400.0));
     h.run();
+    settings_page(&mut h, "Storage");
     assert!(h.query_by_label("Not available in demo mode").is_some());
     assert!(
         h.get_by_role_and_label(Role::Button, "Test connection")
@@ -1401,6 +1459,7 @@ fn demo_makes_no_network_access() {
     h.run();
     h.set_size(eframe::egui::vec2(1440.0, 2400.0));
     h.run();
+    settings_page(&mut h, "Map");
     h.get_by_label("Load map tiles from the internet").click();
     h.run();
     h.get_all_by_label("Map").next().unwrap().click();
@@ -1442,6 +1501,8 @@ fn demo_settings_do_not_search_the_machine_for_tools() {
     let mut h = demo_harness(tmp.path(), 100);
     ready(&mut h);
     h.get_all_by_label("Settings").next().unwrap().click();
+    h.run();
+    settings_page(&mut h, "Tools");
     wait_ms(&mut h, 600);
     // a screenshot must not show paths of the machine it is taken on
     assert!(h.query_by_label_contains("Found:").is_none());
@@ -1732,6 +1793,7 @@ fn settings_text_fields_save_while_still_focused() {
     ready(&mut h);
     h.get_by_label("Settings").click();
     h.run();
+    settings_page(&mut h, "Indexing");
     type_into(&mut h, "Image extensions", ", zzz");
     // typing only: the field keeps focus, nothing is written before the quiet time
     let file = Dirs::in_dir(tmp.path()).config_file;
@@ -1763,6 +1825,7 @@ fn settings_offer_to_delete_the_old_store_later() {
     ready(&mut h);
     h.get_by_label("Settings").click();
     h.run();
+    settings_page(&mut h, "Storage");
     assert!(
         h.query_by_label("Delete old storage …").is_some(),
         "offered while the old store is known"

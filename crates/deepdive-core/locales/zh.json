@@ -320,6 +320,8 @@
   "settings.requeue": "重新生成占位缩略图",
   "settings.storage": "存储",
   "settings.info": "信息",
+  "settings.statistics": "统计",
+  "settings.connections": "连接",
   "settings.license": "许可证：Apache License 2.0，附 Commons Clause 条件（不得出售）。",
   "settings.about": "关于 deepdive …",
   "storage.current.sqlite": "当前存储：SQLite 文件 {path}",

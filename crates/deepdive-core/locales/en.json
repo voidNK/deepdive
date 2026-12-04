@@ -319,6 +319,8 @@
   "settings.requeue": "Regenerate placeholder thumbnails",
   "settings.storage": "Storage",
   "settings.info": "Info",
+  "settings.statistics": "Statistics",
+  "settings.connections": "Connections",
   "settings.license": "License: Apache License 2.0 with the Commons Clause condition (no selling).",
   "settings.about": "About deepdive …",
   "storage.current.sqlite": "Current storage: SQLite file {path}",

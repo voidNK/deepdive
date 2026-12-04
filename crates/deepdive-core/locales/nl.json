@@ -320,6 +320,8 @@
   "settings.requeue": "Tijdelijke miniaturen opnieuw maken",
   "settings.storage": "Opslag",
   "settings.info": "Info",
+  "settings.statistics": "Statistieken",
+  "settings.connections": "Verbindingen",
   "settings.license": "Licentie: Apache License 2.0 met de Commons Clause-voorwaarde (geen verkoop).",
   "settings.about": "Over deepdive …",
   "storage.current.sqlite": "Huidige opslag: SQLite-bestand {path}",

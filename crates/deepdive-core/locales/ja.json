@@ -320,6 +320,8 @@
   "settings.requeue": "仮のサムネイルを再作成",
   "settings.storage": "保存先",
   "settings.info": "情報",
+  "settings.statistics": "統計",
+  "settings.connections": "接続",
   "settings.license": "ライセンス: Apache License 2.0 (Commons Clause 条件付き、販売不可)。",
   "settings.about": "deepdive について …",
   "storage.current.sqlite": "現在の保存先: SQLite ファイル {path}",

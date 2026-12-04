@@ -320,6 +320,8 @@
   "settings.requeue": "Пересоздать миниатюры-заглушки",
   "settings.storage": "Хранилище",
   "settings.info": "Сведения",
+  "settings.statistics": "Статистика",
+  "settings.connections": "Подключения",
   "settings.license": "Лицензия: Apache License 2.0 с условием Commons Clause (без продажи).",
   "settings.about": "О программе deepdive …",
   "storage.current.sqlite": "Текущее хранилище: файл SQLite {path}",
