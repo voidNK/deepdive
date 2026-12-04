@@ -342,6 +342,7 @@
   "stats.loading": "Wird ermittelt …",
   "stats.partial": "Ein Indizierungslauf ist aktiv: Die Zahlen sind ein Zwischenstand.",
   "stats.failed": "Statistik nicht verfügbar: {error}",
+  "stats.no_index": "Die Statistik braucht einen geöffneten Index.",
   "settings.connections": "Verbindungen",
   "settings.license": "Lizenz: Apache License 2.0 mit Commons-Clause-Bedingung (kein Verkauf).",
   "settings.about": "Über deepdive …",

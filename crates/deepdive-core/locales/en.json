@@ -342,6 +342,7 @@
   "stats.loading": "Working …",
   "stats.partial": "An indexing run is active: the numbers are an interim state.",
   "stats.failed": "Statistics unavailable: {error}",
+  "stats.no_index": "Statistics need an open index.",
   "settings.connections": "Connections",
   "settings.license": "License: Apache License 2.0 with the Commons Clause condition (no selling).",
   "settings.about": "About deepdive …",

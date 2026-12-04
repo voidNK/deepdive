@@ -343,6 +343,7 @@
   "stats.loading": "Trwa obliczanie …",
   "stats.partial": "Trwa indeksowanie: liczby są stanem przejściowym.",
   "stats.failed": "Statystyki niedostępne: {error}",
+  "stats.no_index": "Statystyki wymagają otwartego indeksu.",
   "settings.connections": "Połączenia",
   "settings.license": "Licencja: Apache License 2.0 z warunkiem Commons Clause (bez sprzedaży).",
   "settings.about": "O programie deepdive …",

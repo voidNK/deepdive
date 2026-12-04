@@ -343,6 +343,7 @@
   "stats.loading": "Hesaplanıyor …",
   "stats.partial": "Bir dizinleme sürüyor: sayılar ara durumdur.",
   "stats.failed": "İstatistikler kullanılamıyor: {error}",
+  "stats.no_index": "İstatistikler için açık bir dizin gerekir.",
   "settings.connections": "Bağlantılar",
   "settings.license": "Lisans: Commons Clause koşuluyla Apache License 2.0 (satış yok).",
   "settings.about": "deepdive hakkında …",

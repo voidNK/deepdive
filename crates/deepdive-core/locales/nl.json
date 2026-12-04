@@ -343,6 +343,7 @@
   "stats.loading": "Bezig met berekenen …",
   "stats.partial": "Er loopt een indexering: de cijfers zijn een tussenstand.",
   "stats.failed": "Statistieken niet beschikbaar: {error}",
+  "stats.no_index": "Statistieken hebben een geopende index nodig.",
   "settings.connections": "Verbindingen",
   "settings.license": "Licentie: Apache License 2.0 met de Commons Clause-voorwaarde (geen verkoop).",
   "settings.about": "Over deepdive …",

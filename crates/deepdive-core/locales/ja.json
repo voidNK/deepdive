@@ -343,6 +343,7 @@
   "stats.loading": "集計中 …",
   "stats.partial": "インデックス作成の実行中です。数値は途中経過です。",
   "stats.failed": "統計を取得できません: {error}",
+  "stats.no_index": "統計にはインデックスを開く必要があります。",
   "settings.connections": "接続",
   "settings.license": "ライセンス: Apache License 2.0 (Commons Clause 条件付き、販売不可)。",
   "settings.about": "deepdive について …",

@@ -343,6 +343,7 @@
   "stats.loading": "正在统计 …",
   "stats.partial": "正在建立索引:数字为中间状态。",
   "stats.failed": "统计信息不可用: {error}",
+  "stats.no_index": "统计信息需要已打开的索引。",
   "settings.connections": "连接",
   "settings.license": "许可证：Apache License 2.0，附 Commons Clause 条件（不得出售）。",
   "settings.about": "关于 deepdive …",

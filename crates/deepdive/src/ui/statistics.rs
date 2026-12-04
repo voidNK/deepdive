@@ -26,6 +26,10 @@ fn size(cat: &Catalog, bytes: Option<u64>) -> String {
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let cat = app.cat;
     section(ui, cat.tr("settings.statistics"));
+    if app.engine.is_none() {
+        ui.label(cat.tr("stats.no_index"));
+        return;
+    }
     let loading = app.lib.stats_loading();
     let mut refresh = false;
     ui.horizontal(|ui| {

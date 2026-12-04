@@ -953,7 +953,7 @@ impl App {
             self.settings.detect_tools(&self.cfg);
         }
         let stats_page = self.view == View::Settings && self.settings_page == crate::ui::SettingsPage::Statistics;
-        if self.lib.stats_opened(stats_page) {
+        if self.lib.stats_opened(stats_page && self.engine.is_some()) {
             self.settings.measure_cache();
         }
         crate::ui::show(self, ui);

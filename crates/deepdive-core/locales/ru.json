@@ -343,6 +343,7 @@
   "stats.loading": "Идёт подсчёт …",
   "stats.partial": "Идёт индексация: числа промежуточные.",
   "stats.failed": "Статистика недоступна: {error}",
+  "stats.no_index": "Для статистики нужен открытый индекс.",
   "settings.connections": "Подключения",
   "settings.license": "Лицензия: Apache License 2.0 с условием Commons Clause (без продажи).",
   "settings.about": "О программе deepdive …",

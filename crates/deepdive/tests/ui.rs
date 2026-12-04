@@ -2085,3 +2085,34 @@ fn the_same_folder_in_two_spaces_is_marked_only_under_the_clicked_one() {
         .count();
     assert_eq!(marked, 1, "only the row under the clicked space is marked");
 }
+
+#[test]
+fn statistics_without_an_open_index_say_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        language: Some("en".into()),
+        scan_on_start: false,
+        backend: deepdive_core::config::Backend::Postgres,
+        postgres: Some(deepdive_core::config::PgConfig {
+            host: "127.0.0.1".into(),
+            port: 1,
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
+    let app = App::for_test(Dirs::in_dir(tmp.path()), cfg);
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_context_setup(egui_extras::install_image_loaders)
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app);
+    step_until(&mut h, "the error screen", |h| {
+        h.query_by_role_and_label(Role::Button, "Settings").is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run();
+    settings_page(&mut h, "Statistics");
+    h.run();
+    assert!(h.query_by_label("Statistics need an open index.").is_some());
+    assert!(!h.state().lib.stats_loading(), "nothing is asked without an index");
+    assert!(h.query_by_label("Working \u{2026}").is_none());
+}

@@ -343,6 +343,7 @@
   "stats.loading": "A calcular …",
   "stats.partial": "Há uma indexação em curso: os números são provisórios.",
   "stats.failed": "Estatísticas indisponíveis: {error}",
+  "stats.no_index": "As estatísticas precisam de um índice aberto.",
   "settings.connections": "Conexões",
   "settings.license": "Licença: Apache License 2.0 com a condição Commons Clause (sem venda).",
   "settings.about": "Sobre o deepdive …",
