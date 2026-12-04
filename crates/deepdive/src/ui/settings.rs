@@ -118,7 +118,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         SettingsPage::Tools => tools(app, ui),
                         SettingsPage::Storage => storage::show(app, ui),
                         SettingsPage::Connections => placeholder(app, ui, SettingsPage::Connections),
-                        SettingsPage::Statistics => placeholder(app, ui, SettingsPage::Statistics),
+                        SettingsPage::Statistics => super::statistics::show(app, ui),
                         SettingsPage::Info => info(app, ui),
                     }
                 });

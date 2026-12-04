@@ -11,6 +11,7 @@ mod screens;
 mod settings;
 pub(crate) use settings::SettingsPage;
 mod sidebar;
+mod statistics;
 mod storage;
 mod top_bar;
 

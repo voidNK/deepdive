@@ -1376,6 +1376,107 @@ fn small_marker_on_a_big_cluster_still_gets_the_click() {
     assert_eq!(h.state().lib.selected, Some(id), "the dot is on top of the cluster");
 }
 
+// ---- statistics -------------------------------------------------------------------------------------------------
+
+/// Groups the digits of `n` in threes with `sep`.
+fn grouped(n: u64, sep: &str) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push_str(sep);
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn open_statistics(h: &mut Harness<'static, App>, page: &str) {
+    step_until(h, "the demo index", |h| h.state().lib.all_count.is_some());
+    h.get_by_label("Settings").click();
+    h.run();
+    settings_page(h, page);
+    step_until(h, "the statistics", |h| h.state().lib.stats.is_some());
+}
+
+#[test]
+fn statistics_page_shows_numbers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = demo_harness(tmp.path(), 1500);
+    open_statistics(&mut h, "Statistics");
+    h.run();
+    let stats = h.state().lib.stats.clone().unwrap().unwrap();
+    assert!(stats.files >= 1000, "the demo has thousands of files: {}", stats.files);
+    for (label, n) in [
+        ("Files", stats.files),
+        ("Photos", stats.photos),
+        ("Videos", stats.videos),
+    ] {
+        assert!(h.query_all_by_label(label).next().is_some(), "row {label}");
+        let text = grouped(n, ",");
+        assert!(h.query_all_by_label(&text).next().is_some(), "{label} shown as {text}");
+    }
+    // the table of folders: one row per root, with its name and file count
+    let roots = h.state().lib.roots.clone();
+    assert!(!roots.is_empty());
+    for root in roots {
+        assert!(
+            h.query_all_by_label(&root.label).next().is_some(),
+            "row of {}",
+            root.label
+        );
+        let text = grouped(root.file_count, ",");
+        assert!(
+            h.query_all_by_label(&text).next().is_some(),
+            "{text} files of {}",
+            root.label
+        );
+    }
+    assert!(h.query_by_label("Refresh").is_some());
+}
+
+#[test]
+fn statistics_numbers_follow_the_language() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = App::for_demo(
+        Dirs::in_dir(tmp.path()),
+        deepdive_core::i18n::Lang::De,
+        1500,
+        Arc::new(|| {}),
+    );
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_context_setup(egui_extras::install_image_loaders)
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app);
+    step_until(&mut h, "the demo index", |h| h.state().lib.all_count.is_some());
+    h.get_by_label("Einstellungen").click();
+    h.run();
+    settings_page(&mut h, "Statistik");
+    step_until(&mut h, "the statistics", |h| h.state().lib.stats.is_some());
+    h.run();
+    let files = h.state().lib.stats.clone().unwrap().unwrap().files;
+    let text = grouped(files, ".");
+    assert!(h.query_all_by_label(&text).next().is_some(), "{text}");
+}
+
+#[test]
+fn statistics_missing_size_shows_dash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = demo_harness(tmp.path(), 300);
+    open_statistics(&mut h, "Statistics");
+    h.state_mut().lib.stats = Some(Ok(deepdive_core::store::IndexStats {
+        db_bytes: None,
+        thumb_bytes: None,
+        files: 7,
+        ..Default::default()
+    }));
+    h.run();
+    assert!(
+        h.query_all_by_label("\u{2013}").count() >= 2,
+        "database and thumbnail size are dashes"
+    );
+}
+
 // ---- demo mode --------------------------------------------------------------------------------------------------
 
 fn demo_harness(base: &Path, files: usize) -> Harness<'static, App> {

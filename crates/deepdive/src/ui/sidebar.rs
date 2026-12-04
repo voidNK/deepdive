@@ -104,7 +104,7 @@ fn status_color(status: RootStatus, ui: &egui::Ui) -> Color32 {
     }
 }
 
-fn status_key(status: RootStatus) -> &'static str {
+pub(super) fn status_key(status: RootStatus) -> &'static str {
     match status {
         RootStatus::Online => "root.status.online",
         RootStatus::Offline => "root.status.offline",

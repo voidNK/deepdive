@@ -167,6 +167,21 @@ impl SaveDebounce {
     }
 }
 
+/// The total size in bytes of the files below `path` (subfolders included). What cannot be read counts as nothing.
+pub fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_size(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
 /// Text buffers of the settings view and the threads behind its buttons.
 pub struct SettingsForm {
     pub image_exts: String,
@@ -195,6 +210,9 @@ pub struct SettingsForm {
     clear_rx: Option<Receiver<std::io::Result<()>>>,
     /// The last failure of clearing the tile cache, for display.
     pub clear_error: Option<String>,
+    /// Size of the map tile cache on disk (statistics page); `None` until measured.
+    pub cache_bytes: Option<u64>,
+    cache_rx: Option<Receiver<u64>>,
     pick_tx: Sender<(PickFor, Option<PathBuf>)>,
     pick_rx: Receiver<(PickFor, Option<PathBuf>)>,
     picker: Arc<dyn FolderPicker>,
@@ -235,6 +253,8 @@ impl SettingsForm {
             tools_rx: None,
             clear_rx: None,
             clear_error: None,
+            cache_bytes: None,
+            cache_rx: None,
             pick_tx,
             pick_rx,
             picker,
@@ -287,6 +307,27 @@ impl SettingsForm {
         }
     }
 
+    /// Measures the tile cache on a thread (it can hold thousands of files); the size shows up in `cache_bytes`.
+    pub fn measure_cache(&mut self) {
+        if self.cache_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let (dir, notify) = (tile_cache_dir(&self.data_dir), self.notify.clone());
+        let spawned = std::thread::Builder::new().name("measure-tiles".into()).spawn(move || {
+            let _ = tx.send(dir_size(&dir));
+            notify();
+        });
+        match spawned {
+            Ok(_) => self.cache_rx = Some(rx),
+            Err(e) => log::error!("cannot start measuring the tile cache: {e}"),
+        }
+    }
+
+    pub fn measuring_cache(&self) -> bool {
+        self.cache_rx.is_some()
+    }
+
     pub fn clearing(&self) -> bool {
         self.clear_rx.is_some()
     }
@@ -321,6 +362,16 @@ impl SettingsForm {
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => self.tools_rx = None,
+            }
+        }
+        if let Some(rx) = &self.cache_rx {
+            match rx.try_recv() {
+                Ok(bytes) => {
+                    self.cache_bytes = Some(bytes);
+                    self.cache_rx = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.cache_rx = None,
             }
         }
         if let Some(rx) = &self.clear_rx {
@@ -469,6 +520,17 @@ mod tests {
         );
         assert_eq!(parse_tile_url("ftp://t/{z}/{x}/{y}"), None);
         assert_eq!(parse_tile_url("https://t/{z}/{x}"), None);
+    }
+
+    #[test]
+    fn dir_size_sums_files_recursively() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), [0u8; 10]).unwrap();
+        std::fs::create_dir_all(dir.path().join("x/y")).unwrap();
+        std::fs::write(dir.path().join("x/b"), [0u8; 100]).unwrap();
+        std::fs::write(dir.path().join("x/y/c"), [0u8; 1000]).unwrap();
+        assert_eq!(dir_size(dir.path()), 1110);
+        assert_eq!(dir_size(&dir.path().join("missing")), 0);
     }
 
     #[test]

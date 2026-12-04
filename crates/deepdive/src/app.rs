@@ -952,6 +952,10 @@ impl App {
         {
             self.settings.detect_tools(&self.cfg);
         }
+        let stats_page = self.view == View::Settings && self.settings_page == crate::ui::SettingsPage::Statistics;
+        if self.lib.stats_opened(stats_page) {
+            self.settings.measure_cache();
+        }
         crate::ui::show(self, ui);
         // after the view: the edit of this very frame counts; wake up when the typed text is due, no busy loop
         if let Some(wait) = self.settings.debounce.wait(Instant::now()) {

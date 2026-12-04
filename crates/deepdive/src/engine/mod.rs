@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use deepdive_core::model::{FileId, Root, RootId, Space, SpaceId};
 use deepdive_core::query::{Facet, FolderScope, MapCluster, MapRequest, Page, Query, SearchPage};
-use deepdive_core::store::{FileDetail, FolderAdded, Store};
+use deepdive_core::store::{FileDetail, FolderAdded, IndexStats, Store};
 
 pub enum Request {
     Search {
@@ -28,6 +28,10 @@ pub enum Request {
         limit: usize,
     },
     SpaceCounts {
+        r#gen: u64,
+    },
+    /// Counts and sizes of the whole index (the statistics page; `gen` is its own counter).
+    Stats {
         r#gen: u64,
     },
     Detail {
@@ -93,6 +97,10 @@ pub enum Reply {
         /// One entry per distinct (root, sub path) over all spaces.
         folders: Vec<(RootId, String, u64)>,
     },
+    Stats {
+        r#gen: u64,
+        result: Result<IndexStats, String>,
+    },
     /// The details of file `id` (the id travels along, so a late answer can be told from the current one).
     Detail {
         id: FileId,
@@ -134,6 +142,7 @@ pub(crate) fn coalesce(queue: Vec<Request>) -> Vec<Request> {
     // Index of the request to keep among duplicates: highest r#gen, the later one on a tie.
     let mut best_facet: Vec<(Facet, usize, u64)> = Vec::new();
     let mut best_counts: Option<(usize, u64)> = None;
+    let mut best_stats: Option<(usize, u64)> = None;
     let mut best_map: Option<(usize, u64)> = None;
     let mut best_first_page: Option<(usize, u64)> = None;
     for (i, r) in queue.iter().enumerate() {
@@ -149,6 +158,7 @@ pub(crate) fn coalesce(queue: Vec<Request>) -> Vec<Request> {
             Request::SpaceCounts { r#gen } if best_counts.is_none_or(|(_, g)| *r#gen >= g) => {
                 best_counts = Some((i, *r#gen))
             }
+            Request::Stats { r#gen } if best_stats.is_none_or(|(_, g)| *r#gen >= g) => best_stats = Some((i, *r#gen)),
             Request::Search { r#gen, page, .. }
                 if page.offset == 0 && best_first_page.is_none_or(|(_, g)| *r#gen >= g) =>
             {
@@ -163,6 +173,7 @@ pub(crate) fn coalesce(queue: Vec<Request>) -> Vec<Request> {
         .filter(|(i, r)| match r {
             Request::Facet { facet, .. } => best_facet.iter().any(|(f, bi, _)| f == facet && bi == i),
             Request::SpaceCounts { .. } => best_counts.is_some_and(|(bi, _)| bi == *i),
+            Request::Stats { .. } => best_stats.is_some_and(|(bi, _)| bi == *i),
             Request::MapClusters { .. } => best_map.is_some_and(|(bi, _)| bi == *i),
             Request::Search { r#gen, page, .. } if page.offset == 0 => best_first_page.is_some_and(|(bi, _)| bi == *i),
             Request::Search { r#gen, .. } => newest_first_page.is_none_or(|newest| *r#gen >= newest),
@@ -210,6 +221,7 @@ impl Engine {
         let tx = match request {
             Request::Search { .. }
             | Request::Facet { .. }
+            | Request::Stats { .. }
             | Request::SpaceCounts { .. }
             | Request::Detail { .. }
             | Request::MapClusters { .. } => &self.query_tx,
@@ -280,13 +292,14 @@ fn generation(r: &Request) -> Option<u64> {
 }
 
 /// Which waiting query runs first (lower first): hits, then the details of the selected file, then the facet lists,
-/// then the space counts. On a slow server every query ahead of the search delays the hits the user waits for.
+/// then the space counts, then the statistics. On a slow server every query ahead of the search delays the hits the user waits for.
 pub(crate) fn priority(r: &Request) -> u8 {
     match r {
         Request::Search { .. } => 0,
         Request::Detail { .. } => 1,
         Request::Facet { .. } | Request::MapClusters { .. } => 2,
         Request::SpaceCounts { .. } => 3,
+        Request::Stats { .. } => 4,
         _ => 0,
     }
 }
@@ -378,6 +391,10 @@ fn answer(store: &dyn Store, request: Request, out: &Out) {
             }),
             Err(e) => log::warn!("space counts failed: {e:#}"),
         },
+        Request::Stats { r#gen } => out.send(Reply::Stats {
+            r#gen,
+            result: store.stats().map_err(err),
+        }),
         Request::Detail { id } => out.send(Reply::Detail {
             id,
             result: store.file_detail(id).map_err(err),
@@ -502,6 +519,7 @@ fn admin(store: &dyn Store, request: Request, out: &Out) {
         }
         Request::Search { .. }
         | Request::Facet { .. }
+        | Request::Stats { .. }
         | Request::SpaceCounts { .. }
         | Request::Detail { .. }
         | Request::MapClusters { .. } => {
@@ -541,6 +559,7 @@ mod tests {
             Request::Search { r#gen, page, .. } => format!("S{}@{}", r#gen, page.offset),
             Request::Facet { r#gen, facet, .. } => format!("F{}{facet:?}", r#gen),
             Request::SpaceCounts { r#gen } => format!("C{}", r#gen),
+            Request::Stats { r#gen } => format!("T{}", r#gen),
             Request::Detail { id } => format!("D{id}"),
             Request::CreateSpace(n) => format!("new {n}"),
             Request::DeleteSpace(id) => format!("del {id}"),
@@ -814,6 +833,20 @@ mod tests {
         let mut per_folder: Vec<u64> = folders.iter().map(|(_, _, n)| *n).collect();
         per_folder.sort();
         assert_eq!(per_folder, [2, 5]);
+    }
+
+    #[test]
+    fn engine_answers_stats_and_coalesces_them() {
+        let (store, _, _dirs) = store_with(&[("A", 2), ("B", 5)]);
+        let (engine, _) = engine(store);
+        engine.send(Request::Stats { r#gen: 3 });
+        let (g, stats) = wait(&engine, |r| match r {
+            Reply::Stats { r#gen, result } => Some((r#gen, result.unwrap())),
+            _ => None,
+        });
+        assert_eq!((g, stats.files), (3, 7));
+        let kept = coalesce(vec![Request::Stats { r#gen: 1 }, Request::Stats { r#gen: 2 }]);
+        assert_eq!(kept.iter().map(tag).collect::<Vec<_>>(), ["T2"]);
     }
 
     #[test]

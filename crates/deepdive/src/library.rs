@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use deepdive_core::i18n::Catalog;
 use deepdive_core::model::{FileId, Root, RootId, Space, SpaceFolder, SpaceId};
 use deepdive_core::query::{Facet, FolderScope, GpsFilter, MapRequest, Page, Query, SortField};
-use deepdive_core::store::{FileDetail, FolderAdded};
+use deepdive_core::store::{FileDetail, FolderAdded, IndexStats};
 
 use crate::engine::{self, Engine, Reply, Request};
 use crate::form::{FormError, GpsMode, SearchForm};
@@ -83,6 +83,8 @@ pub struct Library {
     pub all_count: Option<u64>,
     /// File count per distinct (root, sub path) of the spaces' folders; empty until the first answer.
     pub folder_counts: Vec<(RootId, String, u64)>,
+    /// The last answer of the statistics page; `None` until the first one.
+    pub stats: Option<Result<IndexStats, String>>,
     /// The hits of the last accepted search, loaded page by page.
     pub results: Results,
     /// The file the user selected in the results (the details column shows it).
@@ -135,6 +137,11 @@ pub struct Library {
     gen_no: u64,
     /// Generation of the last space counts asked for (own counter: the counts do not depend on the query).
     counts_gen: u64,
+    /// Generation of the last statistics asked for, and whether its answer is still awaited.
+    stats_gen: u64,
+    stats_loading: bool,
+    /// The statistics page is open (it asks once per opening).
+    stats_open: bool,
     /// The last valid query that was searched.
     applied: Option<Query>,
     last_form: SearchForm,
@@ -185,6 +192,7 @@ fn writes(r: &Request) -> bool {
         r,
         Request::Search { .. }
             | Request::Facet { .. }
+            | Request::Stats { .. }
             | Request::SpaceCounts { .. }
             | Request::Detail { .. }
             | Request::MapClusters { .. }
@@ -259,6 +267,10 @@ impl Library {
             errors: Vec::new(),
             gen_no: 0,
             counts_gen: 0,
+            stats: None,
+            stats_gen: 0,
+            stats_loading: false,
+            stats_open: false,
             applied: None,
             changed_at: None,
             immediate: false,
@@ -490,6 +502,28 @@ impl Library {
         self.outbox.push(Request::SpaceCounts { r#gen: self.counts_gen });
     }
 
+    /// Asks for the counts and sizes of the index (the statistics page; at opening and after "Refresh").
+    pub fn request_stats(&mut self) {
+        self.stats_gen += 1;
+        self.stats_loading = true;
+        self.outbox.push(Request::Stats { r#gen: self.stats_gen });
+    }
+
+    /// Called every frame with whether the statistics page is shown: asks once when it opens (and says so).
+    pub fn stats_opened(&mut self, open: bool) -> bool {
+        let opened = open && !self.stats_open;
+        if opened {
+            self.request_stats();
+        }
+        self.stats_open = open;
+        opened
+    }
+
+    /// The answer to the last request for statistics is still awaited.
+    pub fn stats_loading(&self) -> bool {
+        self.stats_loading
+    }
+
     /// The results view drew up to hit `last_visible`: asks for the next page when it is near.
     pub fn request_more(&mut self, last_visible: usize) {
         if let Some(page) = self.results.wants_more(last_visible)
@@ -667,6 +701,10 @@ impl Library {
                 self.all_count = Some(all);
                 self.folder_counts = folders;
             }
+            Reply::Stats { r#gen, result } if engine::accept(self.stats_gen, r#gen) => {
+                self.stats = Some(result);
+                self.stats_loading = false;
+            }
             Reply::Spaces(Ok(spaces)) => {
                 let space_gone = self.form.space.is_some_and(|s| !spaces.iter().any(|x| x.id == s));
                 let folder_gone = self.form.folder.as_ref().is_some_and(|(under, scope)| {
@@ -739,7 +777,7 @@ impl Library {
                 }
             }
             // Stale searches and facets are dropped.
-            Reply::Facet { .. } | Reply::SpaceCounts { .. } => {}
+            Reply::Facet { .. } | Reply::SpaceCounts { .. } | Reply::Stats { .. } => {}
         }
     }
 
@@ -1293,6 +1331,54 @@ mod tests {
         };
         lib.handle(reply, &cat, Instant::now());
         assert_eq!(lib.all_count, Some(5));
+    }
+
+    #[test]
+    fn stats_are_asked_once_per_opening() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let stats_gens = |lib: &Library| -> Vec<u64> {
+            lib.outbox
+                .iter()
+                .filter_map(|r| match r {
+                    Request::Stats { r#gen } => Some(*r#gen),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut lib = library();
+        assert!(!lib.stats_loading());
+        // opening the page asks once; redrawing does not ask again
+        lib.stats_opened(true);
+        lib.stats_opened(true);
+        lib.stats_opened(true);
+        assert_eq!(stats_gens(&lib).len(), 1);
+        assert!(lib.stats_loading());
+        // "Refresh" asks again, with a higher generation
+        lib.request_stats();
+        let all = stats_gens(&lib);
+        assert_eq!(all.len(), 2);
+        assert!(all[1] > all[0]);
+        // the older answer is dropped, the newer one is taken
+        let reply = |g: u64, files: u64| Reply::Stats {
+            r#gen: g,
+            result: Ok(IndexStats {
+                files,
+                ..IndexStats::default()
+            }),
+        };
+        lib.handle(reply(all[0], 1), &cat, Instant::now());
+        assert!(lib.stats.is_none());
+        assert!(lib.stats_loading());
+        lib.handle(reply(all[1], 2), &cat, Instant::now());
+        assert_eq!(
+            lib.stats.as_ref().and_then(|s| s.as_ref().ok()).map(|s| s.files),
+            Some(2)
+        );
+        assert!(!lib.stats_loading());
+        // leaving the page and coming back is a new opening
+        lib.stats_opened(false);
+        lib.stats_opened(true);
+        assert_eq!(stats_gens(&lib).len(), 3);
     }
 
     #[test]
