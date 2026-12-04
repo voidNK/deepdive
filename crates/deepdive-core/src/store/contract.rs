@@ -122,6 +122,9 @@ macro_rules! contract_test_list {
                 persons_and_city_and_rating,
                 tag_conditions_eq_contains_gt_exists,
                 space_with_sub_path_limits_results,
+                folder_scope_matches_root_and_subfolders,
+                folder_scope_is_literal_and_per_root,
+                folder_and_space_intersect,
                 only_errors,
                 paging_total_and_offset,
                 facets_count_desc_respect_query,
@@ -1400,6 +1403,89 @@ pub(crate) mod query_cases {
         fx.s.remove_folder(fx.space, root, "").unwrap();
         fx.s.add_folder(fx.space, &sub).unwrap();
         assert_eq!(names(&fx, &r), vec!["Müller.jpg", "a.jpg", "milan.jpg"]);
+    }
+
+    fn scope_root(h: &dyn Harness, space: i64, files: &[&str]) -> i64 {
+        let s = h.store();
+        let d = h.new_dir();
+        let FolderAdded::NewRoot(r) = s.add_folder(space, &d).unwrap() else {
+            panic!()
+        };
+        let files: Vec<ScannedFile> = files.iter().map(|f| sfk(f, FileKind::Image)).collect();
+        s.upsert_scanned(r, &files).unwrap();
+        r
+    }
+
+    fn rels(fx: &Fx, q: &Query) -> Vec<String> {
+        let mut v: Vec<String> =
+            fx.s.search(q, page())
+                .unwrap()
+                .hits
+                .into_iter()
+                .map(|h| h.rel_path)
+                .collect();
+        v.sort();
+        v
+    }
+
+    pub(crate) fn folder_scope_matches_root_and_subfolders(h: &dyn Harness) {
+        let s = h.store();
+        let sp = s.create_space("S").unwrap();
+        let a = scope_root(
+            h,
+            sp,
+            &["2024/Rom/a.jpg", "2024/Rom/x/b.jpg", "2024/Romeo/c.jpg", "d.jpg"],
+        );
+        let fx = Fx { h, s, space: sp };
+        let f = |sub: &str| Query {
+            folder: Some(FolderScope::new(a, sub)),
+            ..q()
+        };
+        assert_eq!(rels(&fx, &f("2024/Rom")), vec!["2024/Rom/a.jpg", "2024/Rom/x/b.jpg"]);
+        assert_eq!(rels(&fx, &f("/2024/Rom/")), vec!["2024/Rom/a.jpg", "2024/Rom/x/b.jpg"]);
+        assert_eq!(rels(&fx, &f("")).len(), 4);
+    }
+
+    pub(crate) fn folder_scope_is_literal_and_per_root(h: &dyn Harness) {
+        let s = h.store();
+        let sp = s.create_space("S").unwrap();
+        let a = scope_root(h, sp, &["a_b/1.jpg", "axb/2.jpg", "a%/3.jpg"]);
+        scope_root(h, sp, &["a_b/4.jpg"]);
+        let fx = Fx { h, s, space: sp };
+        let f = |sub: &str| Query {
+            folder: Some(FolderScope::new(a, sub)),
+            ..q()
+        };
+        assert_eq!(rels(&fx, &f("a_b")), vec!["a_b/1.jpg"]);
+        assert_eq!(rels(&fx, &f("a%")), vec!["a%/3.jpg"]);
+        assert!(rels(&fx, &f("A_B")).is_empty());
+    }
+
+    pub(crate) fn folder_and_space_intersect(h: &dyn Harness) {
+        let s = h.store();
+        let sp = s.create_space("S").unwrap();
+        let a = scope_root(
+            h,
+            sp,
+            &["2024/Rom/a.jpg", "2024/Rom/x/b.jpg", "2024/Romeo/c.jpg", "d.jpg"],
+        );
+        let root = s.roots().unwrap().into_iter().find(|r| r.id == a).unwrap();
+        s.remove_folder(sp, a, "").unwrap();
+        s.add_folder(sp, &std::path::Path::new(&root.path).join("2024"))
+            .unwrap();
+        let fx = Fx { h, s, space: sp };
+        let r = Query {
+            space: Some(sp),
+            folder: Some(FolderScope::new(a, "2024/Rom")),
+            ..q()
+        };
+        assert_eq!(rels(&fx, &r), vec!["2024/Rom/a.jpg", "2024/Rom/x/b.jpg"]);
+        let wide = Query {
+            space: Some(sp),
+            folder: Some(FolderScope::new(a, "")),
+            ..q()
+        };
+        assert_eq!(rels(&fx, &wide).len(), 3);
     }
 
     pub(crate) fn only_errors(h: &dyn Harness) {

@@ -347,6 +347,16 @@ fn compile_conds(q: &Query, b: &mut Builder) {
              (sf.sub_path = '' OR substr(f.rel_path, 1, length(sf.sub_path) + 1) = sf.sub_path || '/'))"
         ));
     }
+    if let Some(folder) = &q.folder {
+        let root = b.p(SqlValue::Int(folder.root));
+        b.conds.push(format!("f.root_id = {root}"));
+        if !folder.sub_path.is_empty() {
+            let sub = b.text(&folder.sub_path);
+            let sub2 = b.text(&folder.sub_path);
+            b.conds
+                .push(format!("substr(f.rel_path, 1, length({sub}) + 1) = {sub2} || '/'"));
+        }
+    }
     if !q.kinds.is_empty() {
         let phs: Vec<String> = q.kinds.iter().map(|k| b.text(k.as_str())).collect();
         b.conds.push(format!("f.kind IN ({})", phs.join(", ")));

@@ -71,6 +71,23 @@ pub enum SortField {
     IndexedAt,
 }
 
+/// "Only this folder": one root plus a sub-path inside it (`""` = the whole root).
+/// `sub_path` has the same form as `space_folder.sub_path`: forward slashes, no leading or trailing `/`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderScope {
+    pub root: RootId,
+    pub sub_path: String,
+}
+
+impl FolderScope {
+    pub fn new(root: RootId, sub_path: &str) -> FolderScope {
+        FolderScope {
+            root,
+            sub_path: sub_path.trim_matches('/').to_string(),
+        }
+    }
+}
+
 /// The search form. Every field is optional / empty = no restriction.
 /// Note: unlike a derived `Default`, the default sort is newest first (`sort_desc = true`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +95,8 @@ pub enum SortField {
 pub struct Query {
     pub text: Option<String>,
     pub space: Option<SpaceId>,
+    /// Narrows to one folder (and its subfolders); combined with `space` by intersection.
+    pub folder: Option<FolderScope>,
     pub kinds: Vec<FileKind>,
     /// Inclusive, local calendar days.
     pub taken_from: Option<NaiveDate>,
@@ -119,6 +138,7 @@ impl Default for Query {
         Self {
             text: None,
             space: None,
+            folder: None,
             kinds: Vec::new(),
             taken_from: None,
             taken_to: None,
@@ -223,6 +243,25 @@ pub enum Facet {
 mod tests {
     use super::sql::fts_expression;
     use super::*;
+
+    #[test]
+    fn old_saved_query_without_folder_loads() {
+        let q = Query {
+            make: Some("Canon".into()),
+            ..Query::default()
+        };
+        let mut v = serde_json::to_value(&q).unwrap();
+        assert!(v.as_object_mut().unwrap().remove("folder").is_some());
+        let back: Query = serde_json::from_value(v).unwrap();
+        assert_eq!(back.folder, None);
+        assert_eq!(back, q);
+    }
+
+    #[test]
+    fn folder_scope_new_trims_slashes() {
+        assert_eq!(FolderScope::new(1, "/a/b/").sub_path, "a/b");
+        assert_eq!(FolderScope::new(1, "/").sub_path, "");
+    }
 
     #[test]
     fn fts_expression_escapes_quotes() {

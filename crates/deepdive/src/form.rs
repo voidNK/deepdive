@@ -420,6 +420,7 @@ impl SearchForm {
         Ok(Query {
             text: opt(&self.text),
             space: self.space,
+            folder: None,
             kinds,
             taken_from: self.taken_from,
             taken_to: self.taken_to,
