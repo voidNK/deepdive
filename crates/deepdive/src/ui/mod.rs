@@ -1,6 +1,7 @@
 //! The user interface. Code in here only draws and records what the user did; it never touches the index store,
 //! the file system or the network (enforced by a source test in `tests/ui.rs`).
 
+mod connections;
 pub(crate) mod details;
 mod dialogs;
 mod filters;

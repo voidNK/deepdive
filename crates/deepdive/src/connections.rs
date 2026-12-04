@@ -15,7 +15,7 @@ use lettre::transport::smtp::extension::ClientId;
 use serde::Deserialize;
 
 #[cfg(test)]
-mod test_servers;
+pub(crate) mod test_servers;
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
 

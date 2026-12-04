@@ -117,18 +117,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         SettingsPage::Map => map(app, ui),
                         SettingsPage::Tools => tools(app, ui),
                         SettingsPage::Storage => storage::show(app, ui),
-                        SettingsPage::Connections => placeholder(app, ui, SettingsPage::Connections),
+                        SettingsPage::Connections => super::connections::show(app, ui),
                         SettingsPage::Statistics => super::statistics::show(app, ui),
                         SettingsPage::Info => info(app, ui),
                     }
                 });
         });
     });
-}
-
-/// A page whose content comes later: just its title.
-fn placeholder(app: &App, ui: &mut egui::Ui, page: SettingsPage) {
-    section(ui, app.cat.tr(page.key()));
 }
 
 /// A section title with some room above it.

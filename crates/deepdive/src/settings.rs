@@ -5,8 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
-use deepdive_core::config::{Backend, Config, PgConfig, SslMode, valid_tile_url};
+use deepdive_core::config::{Backend, Config, MailConfig, MailSecurity, PgConfig, SslMode, valid_tile_url};
 use deepdive_core::extract::Tools;
+use deepdive_core::i18n::Catalog;
+
+use crate::connections::{
+    ANTHROPIC_ACCOUNT, CHECK_TIMEOUT, Check, CheckError, Model, SMTP_ACCOUNT, anthropic_models, ollama_models,
+    smtp_check,
+};
+use crate::secrets::Secrets;
 
 use crate::picker::FolderPicker;
 use crate::storage_move::{Target, sqlite_path};
@@ -103,23 +110,32 @@ pub struct Edited {
     pub indexing: bool,
     pub tools: bool,
     pub tile_url: bool,
+    /// The text fields of the Connections page (never the password or key fields).
+    pub connections: bool,
 }
 
 impl Edited {
+    const NONE: Edited = Edited {
+        indexing: false,
+        tools: false,
+        tile_url: false,
+        connections: false,
+    };
     pub const INDEXING: Edited = Edited {
         indexing: true,
-        tools: false,
-        tile_url: false,
+        ..Edited::NONE
     };
     pub const TOOLS: Edited = Edited {
-        indexing: false,
         tools: true,
-        tile_url: false,
+        ..Edited::NONE
     };
     pub const TILE_URL: Edited = Edited {
-        indexing: false,
-        tools: false,
         tile_url: true,
+        ..Edited::NONE
+    };
+    pub const CONNECTIONS: Edited = Edited {
+        connections: true,
+        ..Edited::NONE
     };
 
     fn merge(self, other: Edited) -> Edited {
@@ -127,6 +143,7 @@ impl Edited {
             indexing: self.indexing || other.indexing,
             tools: self.tools || other.tools,
             tile_url: self.tile_url || other.tile_url,
+            connections: self.connections || other.connections,
         }
     }
 }
@@ -202,6 +219,8 @@ pub struct SettingsForm {
     pub pg_schema: String,
     /// The tile URL as typed (taken over into the config only when valid).
     pub tile_url: String,
+    /// The Connections page.
+    pub connections: ConnectionsForm,
     /// Edits of the text fields that are not yet taken over.
     pub debounce: SaveDebounce,
     /// The last result of the tool search; `None` before the first one.
@@ -248,6 +267,7 @@ impl SettingsForm {
             pg_sslmode: pg.sslmode,
             pg_schema: pg.schema,
             tile_url: cfg.tile_url.clone(),
+            connections: ConnectionsForm::new(cfg, notify.clone()),
             debounce: SaveDebounce::default(),
             tools: None,
             tools_rx: None,
@@ -354,6 +374,7 @@ impl SettingsForm {
 
     /// Collects the tool search and the chosen paths (cancelled dialogs are left out). Never blocks.
     pub fn poll(&mut self) -> Vec<(PickFor, PathBuf)> {
+        self.connections.poll();
         if let Some(rx) = &self.tools_rx {
             match rx.try_recv() {
                 Ok(found) => {
@@ -426,6 +447,377 @@ impl SettingsForm {
             pg,
             password: self.pg_password.clone(),
         })
+    }
+}
+
+// ---- connections form ------------------------------------------------------------------------------------------
+
+/// Choices of the SMTP encryption, in the order shown.
+pub const MAIL_SECURITIES: [MailSecurity; 3] = [MailSecurity::StartTls, MailSecurity::Tls, MailSecurity::None];
+
+/// Catalog key of an SMTP encryption choice.
+pub fn security_key(security: MailSecurity) -> &'static str {
+    match security {
+        MailSecurity::StartTls => "conn.mail.starttls",
+        MailSecurity::Tls => "conn.mail.tls",
+        MailSecurity::None => "conn.mail.none",
+    }
+}
+
+/// The Ollama address field: `http://` or `https://` with a host, without query, fragment or blanks; the trimmed
+/// text without trailing `/`, else `None` (not taken over, no check).
+pub fn parse_ollama_url(text: &str) -> Option<String> {
+    let t = text.trim();
+    let lower = t.to_ascii_lowercase();
+    let scheme = ["http://", "https://"].into_iter().find(|s| lower.starts_with(s))?;
+    let host = t[scheme.len()..].split('/').next().unwrap_or("");
+    if host.is_empty() || t.contains(['?', '#']) || t.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(t.trim_end_matches('/').to_string())
+}
+
+/// A port field: 1 to 65535.
+pub fn parse_port(text: &str) -> Option<u16> {
+    text.trim().parse::<u16>().ok().filter(|p| *p > 0)
+}
+
+/// A typed or pasted password or key without the blanks around it; `None` when nothing is left.
+pub fn clean_secret(text: &str) -> Option<String> {
+    let t = text.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// The saved model is not among the models the last check fetched (`None`: not checked yet, so unknown).
+pub fn model_missing(saved: &str, models: Option<&[Model]>) -> bool {
+    models.is_some_and(|list| !saved.is_empty() && !list.iter().any(|m| m.id == saved))
+}
+
+/// Which secret of the Connections page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretKind {
+    Smtp,
+    Anthropic,
+}
+
+impl SecretKind {
+    pub fn account(self) -> &'static str {
+        match self {
+            SecretKind::Smtp => SMTP_ACCOUNT,
+            SecretKind::Anthropic => ANTHROPIC_ACCOUNT,
+        }
+    }
+}
+
+/// What the keychain holds for an account (never the secret itself).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SecretStatus {
+    /// Not read yet.
+    Unknown,
+    Stored,
+    Missing,
+    /// The keychain cannot be used; the reason as it said it.
+    Unavailable(String),
+}
+
+/// One secret of the page: its status and the hidden field it is typed into.
+pub struct SecretSlot {
+    pub status: SecretStatus,
+    /// "Ersetzen" was clicked: the field is shown although a secret is stored.
+    pub replacing: bool,
+    /// What is typed; emptied as soon as it went to the keychain (or could not).
+    pub input: String,
+    rx: Option<Receiver<SecretStatus>>,
+}
+
+impl SecretSlot {
+    fn new() -> SecretSlot {
+        SecretSlot {
+            status: SecretStatus::Unknown,
+            replacing: false,
+            input: String::new(),
+            rx: None,
+        }
+    }
+}
+
+/// Why a check has no positive result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// Nothing is stored in the keychain for this secret.
+    NoSecret(SecretKind),
+    /// The keychain could not be read.
+    Keychain(String),
+    Check(CheckError),
+}
+
+/// The localized text of a failed check. Never holds a secret: [`CheckError`] texts are free of them.
+pub fn failure_text(cat: &Catalog, failure: &Failure) -> String {
+    match failure {
+        Failure::NoSecret(SecretKind::Smtp) => cat.tr("conn.err.no_password").to_string(),
+        Failure::NoSecret(SecretKind::Anthropic) => cat.tr("conn.err.no_key").to_string(),
+        Failure::Keychain(e) => cat.trf("conn.err.keychain", &[("error", e)]),
+        Failure::Check(e) => match e {
+            CheckError::Timeout => cat.tr("conn.err.timeout").to_string(),
+            CheckError::Network(d) => cat.trf("conn.err.network", &[("error", d)]),
+            CheckError::Auth => cat.tr("conn.err.auth").to_string(),
+            CheckError::Forbidden => cat.tr("conn.err.forbidden").to_string(),
+            CheckError::Tls(d) => cat.trf("conn.err.tls", &[("error", d)]),
+            CheckError::Other(d) => cat.trf("conn.err.other", &[("error", d)]),
+        },
+    }
+}
+
+/// One "Verbindung prüfen" of the page: the running check and the last result (the number of models found).
+#[derive(Default)]
+pub struct CheckSlot {
+    check: Option<Check>,
+    pub result: Option<Result<usize, Failure>>,
+}
+
+impl CheckSlot {
+    pub fn running(&self) -> bool {
+        self.check.as_ref().is_some_and(Check::running)
+    }
+
+    fn start(&mut self, job: impl FnOnce() -> Result<Vec<Model>, CheckError> + Send + 'static, notify: &Notify) {
+        self.result = None;
+        self.check = Some(Check::start(job, notify.clone()));
+    }
+
+    /// The models of a check that just ended successfully.
+    fn poll(&mut self) -> Option<Vec<Model>> {
+        let result = self.check.as_mut()?.poll()?;
+        self.check = None;
+        match result {
+            Ok(models) => {
+                self.result = Some(Ok(models.len()));
+                Some(models)
+            }
+            Err(e) => {
+                self.result = Some(Err(Failure::Check(e)));
+                None
+            }
+        }
+    }
+}
+
+/// Text buffers, secrets and checks of the Connections page. Network only through the `start_*_check` methods.
+pub struct ConnectionsForm {
+    pub mail_host: String,
+    pub mail_port: String,
+    pub mail_user: String,
+    pub mail_from_address: String,
+    pub mail_from_name: String,
+    /// The Ollama address as typed (taken over into the config only when valid).
+    pub ollama_url: String,
+    pub smtp: SecretSlot,
+    pub anthropic: SecretSlot,
+    pub mail_check: CheckSlot,
+    pub ollama_check: CheckSlot,
+    pub anthropic_check: CheckSlot,
+    /// The models of the last successful check; `None` before it.
+    pub ollama_models: Option<Vec<Model>>,
+    pub anthropic_models: Option<Vec<Model>>,
+    notify: Notify,
+}
+
+impl ConnectionsForm {
+    pub fn new(cfg: &Config, notify: Notify) -> ConnectionsForm {
+        ConnectionsForm {
+            mail_host: cfg.mail.host.clone(),
+            mail_port: cfg.mail.port.to_string(),
+            mail_user: cfg.mail.user.clone(),
+            mail_from_address: cfg.mail.from_address.clone(),
+            mail_from_name: cfg.mail.from_name.clone(),
+            ollama_url: cfg.ollama.url.clone(),
+            smtp: SecretSlot::new(),
+            anthropic: SecretSlot::new(),
+            mail_check: CheckSlot::default(),
+            ollama_check: CheckSlot::default(),
+            anthropic_check: CheckSlot::default(),
+            ollama_models: None,
+            anthropic_models: None,
+            notify,
+        }
+    }
+
+    pub fn secret(&mut self, kind: SecretKind) -> &mut SecretSlot {
+        match kind {
+            SecretKind::Smtp => &mut self.smtp,
+            SecretKind::Anthropic => &mut self.anthropic,
+        }
+    }
+
+    /// Takes the valid text fields over into `cfg`; true when something changed.
+    pub fn apply(&self, cfg: &mut Config) -> bool {
+        let before = (cfg.mail.clone(), cfg.ollama.url.clone());
+        cfg.mail.host = self.mail_host.trim().to_string();
+        if let Some(port) = parse_port(&self.mail_port) {
+            cfg.mail.port = port;
+        }
+        cfg.mail.user = self.mail_user.trim().to_string();
+        cfg.mail.from_address = self.mail_from_address.trim().to_string();
+        cfg.mail.from_name = self.mail_from_name.trim().to_string();
+        if let Some(url) = parse_ollama_url(&self.ollama_url) {
+            cfg.ollama.url = url;
+        }
+        before != (cfg.mail.clone(), cfg.ollama.url.clone())
+    }
+
+    /// Shows the fields as taken over (a field was left); invalid ones stay as typed, so they stay marked.
+    pub fn tidy(&mut self, cfg: &Config) {
+        self.mail_host = cfg.mail.host.clone();
+        self.mail_user = cfg.mail.user.clone();
+        self.mail_from_address = cfg.mail.from_address.clone();
+        self.mail_from_name = cfg.mail.from_name.clone();
+        if parse_port(&self.mail_port).is_some() {
+            self.mail_port = cfg.mail.port.to_string();
+        }
+        if parse_ollama_url(&self.ollama_url).is_some() {
+            self.ollama_url = cfg.ollama.url.clone();
+        }
+    }
+
+    /// Asks the keychain on a thread whether the secrets are stored (it may wait for the user, e.g. on macOS).
+    /// Only once: afterwards the status follows what this page does.
+    pub fn load_secrets(&mut self, secrets: &Arc<dyn Secrets>) {
+        for kind in [SecretKind::Smtp, SecretKind::Anthropic] {
+            let notify = self.notify.clone();
+            let slot = self.secret(kind);
+            if slot.status != SecretStatus::Unknown || slot.rx.is_some() {
+                continue;
+            }
+            let (tx, rx) = channel();
+            let secrets = secrets.clone();
+            let spawned = std::thread::Builder::new().name("keychain".into()).spawn(move || {
+                // only the status crosses the channel, never the secret
+                let status = match secrets.load(kind.account()) {
+                    Ok(Some(_)) => SecretStatus::Stored,
+                    Ok(None) => SecretStatus::Missing,
+                    Err(e) => SecretStatus::Unavailable(e),
+                };
+                let _ = tx.send(status);
+                notify();
+            });
+            match spawned {
+                Ok(_) => slot.rx = Some(rx),
+                Err(e) => slot.status = SecretStatus::Unavailable(e.to_string()),
+            }
+        }
+    }
+
+    /// The field of `kind` was left: a typed secret (blanks around it removed) goes to the keychain, the field is
+    /// emptied either way. A failing keychain is shown and nothing is kept elsewhere.
+    pub fn store_secret(&mut self, kind: SecretKind, secrets: &dyn Secrets) {
+        let slot = self.secret(kind);
+        slot.rx = None; // an answer of the first look must not undo this
+        let typed = std::mem::take(&mut slot.input);
+        let Some(secret) = clean_secret(&typed) else {
+            slot.replacing = false;
+            return;
+        };
+        slot.status = match secrets.save(kind.account(), &secret) {
+            Ok(()) => SecretStatus::Stored,
+            Err(e) => {
+                log::warn!("cannot save the {} secret in the keychain: {e}", kind.account());
+                SecretStatus::Unavailable(e)
+            }
+        };
+        slot.replacing = false;
+    }
+
+    /// "Entfernen": the secret leaves the keychain.
+    pub fn remove_secret(&mut self, kind: SecretKind, secrets: &dyn Secrets) {
+        secrets.delete(kind.account());
+        let slot = self.secret(kind);
+        slot.rx = None;
+        slot.status = SecretStatus::Missing;
+        slot.replacing = false;
+        slot.input.clear();
+    }
+
+    /// The stored secret of `kind` for a check; a missing or unreadable one ends the check before it starts.
+    fn secret_for_check(&mut self, kind: SecretKind, secrets: &dyn Secrets) -> Result<String, Failure> {
+        match secrets.load(kind.account()) {
+            Ok(Some(secret)) => Ok(secret),
+            Ok(None) => {
+                self.secret(kind).status = SecretStatus::Missing;
+                Err(Failure::NoSecret(kind))
+            }
+            Err(e) => {
+                self.secret(kind).status = SecretStatus::Unavailable(e.clone());
+                Err(Failure::Keychain(e))
+            }
+        }
+    }
+
+    /// "Verbindung prüfen" of the mail block: log in with the stored password and log out.
+    pub fn start_mail_check(&mut self, mail: &MailConfig, secrets: &dyn Secrets) {
+        if self.mail_check.running() {
+            return;
+        }
+        match self.secret_for_check(SecretKind::Smtp, secrets) {
+            Ok(password) => {
+                let mail = mail.clone();
+                self.mail_check.start(
+                    move || smtp_check(&mail, &password, CHECK_TIMEOUT).map(|()| Vec::new()),
+                    &self.notify,
+                );
+            }
+            Err(failure) => self.mail_check.result = Some(Err(failure)),
+        }
+    }
+
+    /// "Verbindung prüfen" of the Ollama block; an invalid address starts nothing.
+    pub fn start_ollama_check(&mut self, url: &str) {
+        if self.ollama_check.running() {
+            return;
+        }
+        let Some(url) = parse_ollama_url(url) else { return };
+        self.ollama_check
+            .start(move || ollama_models(&url, CHECK_TIMEOUT), &self.notify);
+    }
+
+    /// "Verbindung prüfen" of the Anthropic block, against the API at `base`.
+    pub fn start_anthropic_check(&mut self, base: &str, secrets: &dyn Secrets) {
+        if self.anthropic_check.running() {
+            return;
+        }
+        match self.secret_for_check(SecretKind::Anthropic, secrets) {
+            Ok(key) => {
+                let base = base.to_string();
+                self.anthropic_check
+                    .start(move || anthropic_models(&base, &key, CHECK_TIMEOUT), &self.notify);
+            }
+            Err(failure) => self.anthropic_check.result = Some(Err(failure)),
+        }
+    }
+
+    /// Collects keychain answers and finished checks. Never blocks.
+    pub fn poll(&mut self) {
+        for slot in [&mut self.smtp, &mut self.anthropic] {
+            if let Some(rx) = &slot.rx {
+                match rx.try_recv() {
+                    Ok(status) => {
+                        slot.status = status;
+                        slot.rx = None;
+                    }
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
+                        slot.status = SecretStatus::Unavailable("the keychain did not answer".into());
+                        slot.rx = None;
+                    }
+                }
+            }
+        }
+        self.mail_check.poll();
+        if let Some(models) = self.ollama_check.poll() {
+            self.ollama_models = Some(models);
+        }
+        if let Some(models) = self.anthropic_check.poll() {
+            self.anthropic_models = Some(models);
+        }
     }
 }
 
@@ -753,5 +1145,249 @@ mod tests {
         d.touch(Edited::TILE_URL, t0);
         assert!(d.take_now().is_some_and(|e| e.tile_url));
         assert_eq!(d.take_now(), None);
+        d.touch(Edited::CONNECTIONS, t0);
+        assert!(d.take_now().is_some_and(|e| e.connections && !e.tile_url));
+    }
+
+    // ---- connections ----------------------------------------------------------------------------------------
+
+    use crate::connections::test_servers::HttpServer;
+    use crate::secrets::{Memory, Secrets};
+    use deepdive_core::config::MailSecurity;
+    use deepdive_core::i18n::{Catalog, Lang};
+
+    const KEY: &str = "sk-ant-TEST-SECRET-KEY-0123";
+
+    fn connections(cfg: &Config) -> ConnectionsForm {
+        ConnectionsForm::new(cfg, Arc::new(|| {}))
+    }
+
+    /// Polls until the running check of `slot` has a result.
+    fn finish(f: &mut ConnectionsForm, slot: fn(&ConnectionsForm) -> &CheckSlot) {
+        let start = Instant::now();
+        while slot(f).running() {
+            f.poll();
+            assert!(start.elapsed() < Duration::from_secs(15), "check never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn ollama_url_takes_only_http_without_query_or_fragment() {
+        assert_eq!(
+            parse_ollama_url(" http://localhost:11434/ ").as_deref(),
+            Some("http://localhost:11434")
+        );
+        assert_eq!(
+            parse_ollama_url("https://nas.local/ollama").as_deref(),
+            Some("https://nas.local/ollama")
+        );
+        assert_eq!(
+            parse_ollama_url("HTTP://nas:11434").as_deref(),
+            Some("HTTP://nas:11434")
+        );
+        for bad in [
+            "",
+            "localhost:11434",
+            "ftp://nas:11434",
+            "file:///etc/passwd",
+            "http://",
+            "http:///x",
+            "http://nas:11434/?x=1",
+            "http://nas:11434/#top",
+            "http://nas 11434",
+        ] {
+            assert_eq!(parse_ollama_url(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn port_and_secret_fields() {
+        assert_eq!(parse_port(" 465 "), Some(465));
+        assert_eq!(parse_port("0"), None);
+        assert_eq!(parse_port("70000"), None);
+        assert_eq!(parse_port("abc"), None);
+        assert_eq!(clean_secret("  pw 1\t\n").as_deref(), Some("pw 1"), "pasted blanks go");
+        assert_eq!(clean_secret(" \t "), None);
+    }
+
+    #[test]
+    fn every_check_error_has_its_own_text() {
+        for lang in [Lang::En, Lang::De] {
+            let cat = Catalog::load(lang);
+            let errors = [
+                Failure::Check(CheckError::Timeout),
+                Failure::Check(CheckError::Network("refused".into())),
+                Failure::Check(CheckError::Auth),
+                Failure::Check(CheckError::Forbidden),
+                Failure::Check(CheckError::Tls("invalid peer certificate: UnknownIssuer".into())),
+                Failure::Check(CheckError::Other("the server answered HTTP 500".into())),
+                Failure::NoSecret(SecretKind::Smtp),
+                Failure::NoSecret(SecretKind::Anthropic),
+                Failure::Keychain("no secret service".into()),
+            ];
+            let texts: Vec<String> = errors.iter().map(|e| failure_text(&cat, e)).collect();
+            for (i, t) in texts.iter().enumerate() {
+                assert!(!t.contains('{') && !t.is_empty(), "{t}");
+                assert!(texts[..i].iter().all(|o| o != t), "two errors read the same: {t}");
+            }
+            assert!(texts[1].contains("refused") && texts[8].contains("no secret service"));
+        }
+        let tls = failure_text(&Catalog::load(Lang::En), &Failure::Check(CheckError::Tls("x".into())));
+        assert!(tls.contains("certificate") && tls.contains("self-signed"), "{tls}");
+        let tls = failure_text(&Catalog::load(Lang::De), &Failure::Check(CheckError::Tls("x".into())));
+        assert!(tls.contains("Zertifikat"), "{tls}");
+    }
+
+    #[test]
+    fn missing_model_is_marked_only_against_a_fetched_list() {
+        let list = vec![Model {
+            id: "llava:13b".into(),
+            name: "llava:13b".into(),
+        }];
+        assert!(model_missing("llava:7b", Some(list.as_slice())));
+        assert!(!model_missing("llava:13b", Some(list.as_slice())));
+        assert!(
+            !model_missing("", Some(list.as_slice())),
+            "nothing chosen is not missing"
+        );
+        assert!(!model_missing("llava:7b", None), "not checked yet: unknown");
+    }
+
+    #[test]
+    fn connection_fields_are_taken_only_when_valid() {
+        let mut cfg = Config::default();
+        let mut f = connections(&cfg);
+        assert_eq!(f.mail_port, "587");
+        assert_eq!(f.ollama_url, "http://localhost:11434");
+        f.mail_host = " mail.example.org ".into();
+        f.mail_port = "465x".into();
+        f.mail_user = " me ".into();
+        f.ollama_url = "http://nas:11434/?q".into();
+        assert!(f.apply(&mut cfg), "the host changed");
+        assert_eq!(
+            (cfg.mail.host.as_str(), cfg.mail.user.as_str()),
+            ("mail.example.org", "me")
+        );
+        assert_eq!(cfg.mail.port, 587, "an invalid port is not taken");
+        assert_eq!(
+            cfg.ollama.url, "http://localhost:11434",
+            "an invalid address is not taken"
+        );
+        assert!(!f.apply(&mut cfg), "nothing new");
+        f.mail_port = "465".into();
+        f.ollama_url = "http://nas:11434/".into();
+        assert!(f.apply(&mut cfg));
+        assert_eq!((cfg.mail.port, cfg.ollama.url.as_str()), (465, "http://nas:11434"));
+        f.tidy(&cfg);
+        assert_eq!(
+            (f.mail_host.as_str(), f.ollama_url.as_str()),
+            ("mail.example.org", "http://nas:11434")
+        );
+    }
+
+    #[test]
+    fn secrets_go_to_the_keychain_trimmed_and_the_field_is_cleared() {
+        let memory: Arc<dyn Secrets> = Arc::new(Memory::default());
+        let mut f = connections(&Config::default());
+        f.load_secrets(&memory);
+        let start = Instant::now();
+        while f.anthropic.status == SecretStatus::Unknown || f.smtp.status == SecretStatus::Unknown {
+            f.poll();
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(f.anthropic.status, SecretStatus::Missing);
+        f.anthropic.input = format!("  {KEY}\n");
+        f.store_secret(SecretKind::Anthropic, memory.as_ref());
+        assert_eq!(memory.load(ANTHROPIC_ACCOUNT), Ok(Some(KEY.to_string())));
+        assert!(f.anthropic.input.is_empty(), "the typed key is not kept");
+        assert_eq!(f.anthropic.status, SecretStatus::Stored);
+        // blanks only: nothing is stored, the stored key stays
+        f.anthropic.input = "   ".into();
+        f.store_secret(SecretKind::Anthropic, memory.as_ref());
+        assert_eq!(memory.load(ANTHROPIC_ACCOUNT), Ok(Some(KEY.to_string())));
+        f.remove_secret(SecretKind::Anthropic, memory.as_ref());
+        assert_eq!(memory.load(ANTHROPIC_ACCOUNT), Ok(None));
+        assert_eq!(f.anthropic.status, SecretStatus::Missing);
+        assert_eq!(memory.load(SMTP_ACCOUNT), Ok(None), "the other account is untouched");
+    }
+
+    #[test]
+    fn unavailable_keychain_keeps_nothing() {
+        let memory: Arc<dyn Secrets> = Arc::new(Memory::unavailable("no secret service"));
+        let mut f = connections(&Config::default());
+        f.load_secrets(&memory);
+        let start = Instant::now();
+        while f.smtp.status == SecretStatus::Unknown {
+            f.poll();
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(f.smtp.status, SecretStatus::Unavailable("no secret service".into()));
+        f.smtp.input = "pw".into();
+        f.store_secret(SecretKind::Smtp, memory.as_ref());
+        assert!(f.smtp.input.is_empty(), "not kept in memory either");
+        assert!(matches!(f.smtp.status, SecretStatus::Unavailable(_)));
+    }
+
+    #[test]
+    fn anthropic_check_uses_the_stored_key_and_fills_the_models() {
+        let server = HttpServer::start(|_| {
+            (
+                200,
+                r#"{"data":[{"id":"claude-opus-5-5","display_name":"Claude Opus 5.5"}],"has_more":false}"#.into(),
+            )
+        });
+        let memory = Memory::default();
+        let mut f = connections(&Config::default());
+        f.start_anthropic_check(&server.url, &memory);
+        assert!(!f.anthropic_check.running());
+        assert_eq!(
+            f.anthropic_check.result,
+            Some(Err(Failure::NoSecret(SecretKind::Anthropic))),
+            "no key: no request"
+        );
+        assert!(server.requests().is_empty());
+        memory.save(ANTHROPIC_ACCOUNT, KEY).unwrap();
+        f.start_anthropic_check(&server.url, &memory);
+        assert!(f.anthropic_check.running());
+        assert_eq!(f.anthropic_check.result, None, "the old result is gone while it runs");
+        finish(&mut f, |f| &f.anthropic_check);
+        assert_eq!(f.anthropic_check.result, Some(Ok(1)));
+        assert_eq!(f.anthropic_models.as_ref().unwrap()[0].name, "Claude Opus 5.5");
+        assert_eq!(server.requests()[0].header("x-api-key"), Some(KEY));
+    }
+
+    #[test]
+    fn ollama_check_needs_a_valid_address() {
+        let server = HttpServer::start(|_| (200, r#"{"models":[{"name":"llava:13b"}]}"#.into()));
+        let mut f = connections(&Config::default());
+        f.start_ollama_check(&format!("{}/?x", server.url));
+        assert!(!f.ollama_check.running(), "invalid: not started");
+        assert!(server.requests().is_empty());
+        f.start_ollama_check(&server.url);
+        finish(&mut f, |f| &f.ollama_check);
+        assert_eq!(f.ollama_check.result, Some(Ok(1)));
+        assert_eq!(f.ollama_models.as_ref().unwrap()[0].id, "llava:13b");
+    }
+
+    #[test]
+    fn mail_check_reports_a_missing_password_without_connecting() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mail = deepdive_core::config::MailConfig {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            security: MailSecurity::None,
+            ..Default::default()
+        };
+        let mut f = connections(&Config::default());
+        f.start_mail_check(&mail, &Memory::default());
+        assert_eq!(f.mail_check.result, Some(Err(Failure::NoSecret(SecretKind::Smtp))));
+        assert!(listener.accept().is_err(), "nobody connected");
+        f.start_mail_check(&mail, &Memory::unavailable("locked"));
+        assert_eq!(f.mail_check.result, Some(Err(Failure::Keychain("locked".into()))));
+        assert_eq!(f.smtp.status, SecretStatus::Unavailable("locked".into()));
     }
 }

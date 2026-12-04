@@ -115,8 +115,8 @@ the settings); without it these files get a placeholder.
    narrow the results by type, camera, date, GPS and more; "+ more filters …" adds lens, exposure, tags, etc.
    "Save as …" keeps a search for later. The results come as a grid or a list; select a file to see all its metadata
    (including every raw field) on the right, open it, show it in the file manager, or search for similar files.
-4. **Settings.** Language, appearance, indexing options, the paths of `ffprobe` and `ffmpeg` and the storage
-   location. Changes are saved at once.
+4. **Settings.** Language, appearance, indexing options, the paths of `ffprobe` and `ffmpeg`, the storage
+   location and the connections (mail, Ollama, Anthropic). Changes are saved at once.
 5. **Move the index.** Under "Storage" choose another SQLite file or a PostgreSQL database, test the connection and
    click "Move the index there". The old index stays untouched until you confirm that it may be deleted.
 6. **Log file.** deepdive writes `deepdive.log` (at most 1 MiB, then `deepdive.log.1`) into its data folder. The
@@ -138,6 +138,17 @@ default `tile.openstreetmap.org`). That server sees your IP address and which ar
 size-limited cache in the data folder (the limit and "Clear map cache" are in the settings). You can enter another
 tile server URL with `{z}`, `{x}` and `{y}`; mind its usage policy. The map data are (c) OpenStreetMap
 contributors, shown as an attribution on the map.
+
+### Connections
+
+The "Connections" page of the settings holds the outgoing mail server (SMTP: server, port, STARTTLS / TLS / no
+encryption, user, sender), a local Ollama server (address, model) and the Anthropic API (key, model). The SMTP
+password and the Anthropic API key are stored only in the system keychain (accounts `smtp` and `anthropic` of the
+service `deepdive`), never in the configuration file; a stored secret is never shown again, only "Saved" with
+"Replace" and "Remove". The other fields go to `config.json`. Without a working keychain the secret fields are
+locked and nothing is stored elsewhere. deepdive contacts these servers only when you click "Check connection":
+the mail check logs in and out without sending a mail, the Ollama and Anthropic checks fetch the list of models.
+Certificates are always verified; self-signed certificates are not accepted.
 
 ### Command line
 

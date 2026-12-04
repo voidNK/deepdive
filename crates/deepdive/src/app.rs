@@ -232,6 +232,12 @@ impl App {
         )
     }
 
+    /// An app for UI tests with the given keychain (e.g. [`crate::secrets::Memory::unavailable`]).
+    pub fn for_test_with_secrets(dirs: Dirs, cfg: Config, secrets: Arc<dyn Secrets>) -> App {
+        let lang = resolve_lang(&cfg, None);
+        App::build(dirs, cfg, lang, secrets, Arc::new(|| {}), None)
+    }
+
     /// How many times the system CJK font was asked for (at most once).
     pub fn cjk_loads(&self) -> u32 {
         self.cjk_loads
@@ -458,6 +464,9 @@ impl App {
         if edited.tile_url {
             self.take_tile_url(tidy);
         }
+        if edited.connections {
+            self.take_connection_fields(tidy);
+        }
     }
 
     /// The text fields of the indexing section were edited: take them over; with `tidy` also show them normalised.
@@ -488,6 +497,85 @@ impl App {
             self.cfg.tile_url = url;
             self.settings_changed();
         }
+    }
+
+    /// The text fields of the Connections page: the valid ones are taken over and saved (never a secret).
+    fn take_connection_fields(&mut self, tidy: bool) {
+        if self.settings.connections.apply(&mut self.cfg) {
+            self.save_config();
+        }
+        if tidy {
+            self.settings.connections.tidy(&self.cfg);
+        }
+    }
+
+    /// The Connections page is shown: the keychain is asked (once, on a thread) whether secrets are stored. No
+    /// network here; that happens only on "Verbindung prüfen".
+    pub(crate) fn connections_shown(&mut self) {
+        if self.demo.is_none() {
+            self.settings.connections.load_secrets(&self.secrets);
+        }
+    }
+
+    /// The hidden field of `kind` was left: what was typed goes to the keychain.
+    pub(crate) fn store_secret(&mut self, kind: crate::settings::SecretKind) {
+        if self.demo.is_none() {
+            self.settings.connections.store_secret(kind, self.secrets.as_ref());
+        }
+    }
+
+    /// "Entfernen": the secret of `kind` leaves the keychain.
+    pub(crate) fn remove_secret(&mut self, kind: crate::settings::SecretKind) {
+        if self.demo.is_none() {
+            self.settings.connections.remove_secret(kind, self.secrets.as_ref());
+        }
+    }
+
+    pub(crate) fn set_mail_security(&mut self, security: deepdive_core::config::MailSecurity) {
+        self.cfg.mail.security = security;
+        self.save_config();
+    }
+
+    pub(crate) fn set_ollama_model(&mut self, model: String) {
+        self.cfg.ollama.model = model;
+        self.save_config();
+    }
+
+    pub(crate) fn set_anthropic_model(&mut self, model: String) {
+        self.cfg.anthropic.model = model;
+        self.save_config();
+    }
+
+    /// "Verbindung prüfen" (mail): what was typed counts, then the login is tried on a thread.
+    pub(crate) fn check_mail(&mut self) {
+        if self.demo.is_some() {
+            return;
+        }
+        self.settings_fields_left();
+        let mail = self.cfg.mail.clone();
+        self.settings.connections.start_mail_check(&mail, self.secrets.as_ref());
+    }
+
+    /// "Verbindung prüfen" (Ollama): only with a valid address.
+    pub(crate) fn check_ollama(&mut self) {
+        if self.demo.is_some() {
+            return;
+        }
+        self.settings_fields_left();
+        if crate::settings::parse_ollama_url(&self.settings.connections.ollama_url).is_some() {
+            let url = self.cfg.ollama.url.clone();
+            self.settings.connections.start_ollama_check(&url);
+        }
+    }
+
+    /// "Verbindung prüfen" (Anthropic): the model list of the API, with the stored key.
+    pub(crate) fn check_anthropic(&mut self) {
+        if self.demo.is_some() {
+            return;
+        }
+        self.settings
+            .connections
+            .start_anthropic_check(crate::connections::ANTHROPIC_API, self.secrets.as_ref());
     }
 
     /// The ffprobe/ffmpeg paths were edited (or "Erkennen" pressed): take them over and search again.

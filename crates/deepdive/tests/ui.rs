@@ -2116,3 +2116,288 @@ fn statistics_without_an_open_index_say_so() {
     assert!(!h.state().lib.stats_loading(), "nothing is asked without an index");
     assert!(h.query_by_label("Working \u{2026}").is_none());
 }
+
+// ---- connections --------------------------------------------------------------------------------------------
+
+/// A fake Ollama on 127.0.0.1: counts every connection and answers with `body`; with a `gate` only once the test
+/// sends on it.
+struct FakeOllama {
+    url: String,
+    port: u16,
+    hits: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl FakeOllama {
+    fn start(body: &'static str, gate: Option<std::sync::mpsc::Receiver<()>>) -> FakeOllama {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                }
+                if let Some(gate) = &gate {
+                    let _ = gate.recv();
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        FakeOllama {
+            url: format!("http://127.0.0.1:{port}"),
+            port,
+            hits,
+        }
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+const TAGS: &str = r#"{"models":[{"name":"llava:13b"},{"name":"llama3.2-vision"}]}"#;
+
+/// The app on the Connections page, with `secrets` as keychain and `change` applied to the config.
+fn connections_page(
+    base: &Path,
+    secrets: Arc<dyn deepdive::secrets::Secrets>,
+    change: impl FnOnce(&mut Config),
+) -> Harness<'static, App> {
+    let mut cfg = Config {
+        language: Some("en".into()),
+        scan_on_start: false,
+        ..Config::default()
+    };
+    change(&mut cfg);
+    let app = App::for_test_with_secrets(Dirs::in_dir(base), cfg, secrets);
+    let mut h = Harness::builder()
+        .with_size([1440.0, 2000.0])
+        .with_context_setup(egui_extras::install_image_loaders)
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app);
+    ready(&mut h);
+    h.get_by_label("Settings").click();
+    h.run();
+    settings_page(&mut h, "Connections");
+    h
+}
+
+/// The "Check connection" button of the block: 0 mail, 1 Ollama, 2 Anthropic.
+fn check_button<'h>(h: &'h Harness<'static, App>, block: usize) -> egui_kittest::Node<'h> {
+    h.get_all_by_role_and_label(Role::Button, "Check connection")
+        .nth(block)
+        .expect("a check button per block")
+}
+
+fn config_text(base: &Path) -> String {
+    std::fs::read_to_string(Dirs::in_dir(base).config_file).unwrap_or_default()
+}
+
+#[test]
+fn smtp_password_goes_to_keychain_not_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let memory = Arc::new(deepdive::secrets::Memory::default());
+    let mut h = connections_page(tmp.path(), memory.clone(), |_| {});
+    step_until(&mut h, "the password field", |h| {
+        h.query_by_role_and_label(Role::PasswordInput, "Password").is_some()
+    });
+    type_into(&mut h, "Server", "mail.example.org");
+    type_into(&mut h, "User name", "me@example.org");
+    h.get_by_role_and_label(Role::PasswordInput, "Password").focus();
+    h.run();
+    h.get_by_role_and_label(Role::PasswordInput, "Password")
+        .type_text("  pw-SECRET-4711 ");
+    h.run();
+    // leave the field
+    h.get_by_role_and_label(Role::TextInput, "Server").focus();
+    h.run();
+    h.run();
+    use deepdive::secrets::Secrets;
+    assert_eq!(
+        memory.load("smtp"),
+        Ok(Some("pw-SECRET-4711".to_string())),
+        "trimmed, in the keychain"
+    );
+    assert!(h.query_by_label("Saved").is_some(), "shown as saved");
+    assert!(h.query_by_label("Replace").is_some() && h.query_by_label("Remove").is_some());
+    assert!(
+        h.query_by_role_and_label(Role::PasswordInput, "Password").is_none(),
+        "the field is gone"
+    );
+    h.get_by_role_and_label(Role::TextInput, "User name").focus();
+    h.run();
+    saved_config(&mut h, tmp.path(), |c| {
+        c.mail.host == "mail.example.org" && c.mail.user == "me@example.org"
+    });
+    assert!(!config_text(tmp.path()).contains("pw-SECRET"), "never in config.json");
+}
+
+#[test]
+fn anthropic_key_can_be_removed() {
+    use deepdive::secrets::Secrets;
+    let tmp = tempfile::tempdir().unwrap();
+    let memory = Arc::new(deepdive::secrets::Memory::default());
+    memory.save("anthropic", "sk-ant-TEST-KEY").unwrap();
+    let mut h = connections_page(tmp.path(), memory.clone(), |_| {});
+    step_until(&mut h, "the stored key", |h| h.query_by_label("Saved").is_some());
+    assert!(h.query_by_role_and_label(Role::PasswordInput, "API key").is_none());
+    assert!(
+        h.query_all_by_label_contains("sk-ant-TEST-KEY").next().is_none(),
+        "never shown again"
+    );
+    h.get_by_label("Remove").click();
+    h.run();
+    assert_eq!(memory.load("anthropic"), Ok(None));
+    assert!(h.query_by_role_and_label(Role::PasswordInput, "API key").is_some());
+    assert!(h.query_by_label("Saved").is_none());
+}
+
+#[test]
+fn check_fills_the_model_choice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (release, gate) = std::sync::mpsc::channel();
+    let server = FakeOllama::start(TAGS, Some(gate));
+    let url = server.url.clone();
+    let mut h = connections_page(tmp.path(), Arc::new(deepdive::secrets::Memory::default()), |c| {
+        c.ollama.url = url
+    });
+    check_button(&h, 1).click();
+    h.step();
+    step_until(&mut h, "the request", |_| server.hits() == 1);
+    h.step();
+    assert!(
+        check_button(&h, 1).accesskit_node().is_disabled(),
+        "disabled while running"
+    );
+    release.send(()).unwrap();
+    step_until(&mut h, "the result", |h| {
+        h.query_by_label_contains("2 models found").is_some()
+    });
+    assert!(!check_button(&h, 1).accesskit_node().is_disabled());
+    h.get_all_by_role_and_label(Role::ComboBox, "Model")
+        .next()
+        .unwrap()
+        .click();
+    h.run();
+    assert!(h.query_by_label("llama3.2-vision").is_some());
+    h.get_by_label("llava:13b").click();
+    h.run();
+    saved_config(&mut h, tmp.path(), |c| c.ollama.model == "llava:13b");
+}
+
+#[test]
+fn saved_model_missing_from_list_is_marked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = FakeOllama::start(TAGS, None);
+    let url = server.url.clone();
+    let mut h = connections_page(tmp.path(), Arc::new(deepdive::secrets::Memory::default()), |c| {
+        c.ollama.url = url;
+        c.ollama.model = "llava:7b".into();
+    });
+    assert!(
+        h.query_by_label("Not found on the server").is_none(),
+        "unknown before a check"
+    );
+    check_button(&h, 1).click();
+    step_until(&mut h, "the result", |h| {
+        h.query_by_label_contains("2 models found").is_some()
+    });
+    assert!(h.query_by_label("Not found on the server").is_some());
+    let combo = h.get_all_by_role_and_label(Role::ComboBox, "Model").next().unwrap();
+    assert_eq!(combo.value().as_deref(), Some("llava:7b"), "still selected");
+}
+
+#[test]
+fn connections_without_keychain_say_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let memory = Arc::new(deepdive::secrets::Memory::unavailable("no secret service here"));
+    let mut h = connections_page(tmp.path(), memory, |_| {});
+    step_until(&mut h, "the keychain message", |h| {
+        h.query_all_by_label_contains("no secret service here").count() == 2
+    });
+    for label in ["Password", "API key"] {
+        let field = h.get_by_role_and_label(Role::PasswordInput, label);
+        assert!(field.accesskit_node().is_disabled(), "{label} disabled");
+    }
+    h.get_by_role_and_label(Role::PasswordInput, "Password").focus();
+    h.run();
+    h.get_by_role_and_label(Role::PasswordInput, "Password")
+        .type_text("pw-SECRET-4711");
+    h.run();
+    type_into(&mut h, "Server", "mail.example.org");
+    h.get_by_role_and_label(Role::TextInput, "User name").focus();
+    h.run();
+    saved_config(&mut h, tmp.path(), |c| c.mail.host == "mail.example.org");
+    assert!(
+        !config_text(tmp.path()).contains("pw-SECRET"),
+        "nothing stored elsewhere"
+    );
+}
+
+#[test]
+fn opening_connections_makes_no_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = FakeOllama::start(TAGS, None);
+    let (url, port) = (server.url.clone(), server.port);
+    let memory = Arc::new(deepdive::secrets::Memory::default());
+    {
+        use deepdive::secrets::Secrets;
+        memory.save("smtp", "pw").unwrap();
+    }
+    let mut h = connections_page(tmp.path(), memory, |c| {
+        c.ollama.url = url;
+        c.mail.host = "127.0.0.1".into();
+        c.mail.port = port;
+    });
+    wait_ms(&mut h, 300);
+    settings_page(&mut h, "General");
+    settings_page(&mut h, "Connections");
+    wait_ms(&mut h, 300);
+    assert!(h.query_by_label("Saved").is_some());
+    assert_eq!(server.hits(), 0, "no connection without a click");
+}
+
+#[test]
+fn invalid_ollama_url_is_not_saved_or_checked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = FakeOllama::start(TAGS, None);
+    let url = server.url.clone();
+    let mut h = connections_page(tmp.path(), Arc::new(deepdive::secrets::Memory::default()), |c| {
+        c.ollama.url = url
+    });
+    type_into(&mut h, "Address", "/?x=1");
+    assert!(
+        h.query_by_label_contains("http:// or https://").is_some(),
+        "the field says what is wrong"
+    );
+    assert!(check_button(&h, 1).accesskit_node().is_disabled());
+    check_button(&h, 1).click();
+    h.get_by_role_and_label(Role::TextInput, "Server").focus();
+    wait_ms(&mut h, 700);
+    assert!(!config_text(tmp.path()).contains("x=1"), "not saved");
+    assert_eq!(server.hits(), 0, "not checked");
+}
+
+#[test]
+fn no_encryption_shows_a_warning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = connections_page(tmp.path(), Arc::new(deepdive::secrets::Memory::default()), |_| {});
+    assert!(h.query_by_label_contains("readable").is_none());
+    h.get_by_label("None (unencrypted)").click();
+    h.run();
+    assert!(h.query_by_label_contains("readable").is_some(), "the warning line");
+    saved_config(&mut h, tmp.path(), |c| {
+        c.mail.security == deepdive_core::config::MailSecurity::None
+    });
+}

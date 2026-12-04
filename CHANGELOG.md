@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Folder selection: the folders of a space can be selected one by one in the left column; the search then covers
+  only that folder and its subfolders. Saved searches remember the folder; searches saved by 0.1.0 load unchanged.
+- Settings split into pages (General, Indexing, Map, Tools, Storage, Connections, Statistics, Info) that also fit
+  narrower windows; text fields are saved shortly after typing or when the field is left.
+- Statistics page: files, photos, videos, errors, pending metadata and thumbnails, sizes of the index, the
+  thumbnails and the map cache, the last index run, and a table of the indexed folders.
+- Connections page: outgoing mail (SMTP with STARTTLS, TLS or, with a warning, no encryption), a local Ollama server
+  and the Anthropic API, each with "Check connection" (login without sending a mail, or the list of models). The
+  SMTP password and the API key live only in the system keychain; the network is used only on that click.
+
 ## 0.1.0-rc.1 – 2026-12-03 (pre-release)
 
 - Desktop app (egui) in 12 languages (German and English reviewed, ten machine translated): spaces, folders, search
