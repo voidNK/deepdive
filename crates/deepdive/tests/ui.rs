@@ -9,7 +9,7 @@ use deepdive::picker::FixedPicker;
 use deepdive_core::config::Config;
 use deepdive_core::model::FileKind;
 use deepdive_core::store::{FolderAdded, ScannedFile};
-use eframe::egui::accesskit::Role;
+use eframe::egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -1777,4 +1777,38 @@ fn settings_offer_to_delete_the_old_store_later() {
         h.query_by_label("Delete old storage …").is_none()
     });
     saved_config(&mut h, tmp.path(), |c| c.old_store.is_none());
+}
+
+#[test]
+fn clicking_a_folder_selects_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    let label = h.state().lib.roots[0].label.clone();
+    let space = h.state().lib.spaces[0].id;
+    h.state_mut().lib.open_space = Some(space);
+    h.run();
+    let folder = format!("{label} (3)");
+    step_until(&mut h, "the folder row with its count", |h| {
+        h.query_by_label(&folder).is_some()
+    });
+    h.get_by_label(&folder).click();
+    step_until(&mut h, "the folder to be selected", |h| {
+        h.state().lib.form.folder.is_some()
+    });
+    wait_ms(&mut h, 500);
+    let lib = &h.state().lib;
+    assert_eq!(lib.form.space, None, "the space is not selected any more");
+    let (under, scope) = lib.form.folder.clone().unwrap();
+    assert_eq!((under, scope.sub_path.as_str()), (space, ""));
+    assert!(h.get_by_label(&folder).accesskit_node().toggled() == Some(Toggled::True));
+    assert!(h.get_by_label("Familie (3)").accesskit_node().toggled() != Some(Toggled::True));
+    assert_eq!(h.state().lib.total(), Some(3), "the hits are the folder's files");
+    // the space click selects the space again and drops the folder
+    h.get_by_label("Familie (3)").click();
+    wait_ms(&mut h, 500);
+    assert_eq!(h.state().lib.form.folder, None);
+    assert_eq!(h.state().lib.form.space, Some(space));
+    assert!(h.get_by_label(&folder).accesskit_node().toggled() != Some(Toggled::True));
 }

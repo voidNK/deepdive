@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use deepdive_core::i18n::Catalog;
 use deepdive_core::model::{FileId, Root, RootId, Space, SpaceFolder, SpaceId};
-use deepdive_core::query::{Facet, GpsFilter, MapRequest, Page, Query, SortField};
+use deepdive_core::query::{Facet, FolderScope, GpsFilter, MapRequest, Page, Query, SortField};
 use deepdive_core::store::{FileDetail, FolderAdded};
 
 use crate::engine::{self, Engine, Reply, Request};
@@ -81,6 +81,8 @@ pub struct Library {
     /// File count per space and of all files; `None` until the first answer.
     pub counts: Vec<(SpaceId, u64)>,
     pub all_count: Option<u64>,
+    /// File count per distinct (root, sub path) of the spaces' folders; empty until the first answer.
+    pub folder_counts: Vec<(RootId, String, u64)>,
     /// The hits of the last accepted search, loaded page by page.
     pub results: Results,
     /// The file the user selected in the results (the details column shows it).
@@ -169,6 +171,14 @@ fn without_own_field(mut q: Query, facet: Facet) -> Query {
     q
 }
 
+/// Whether `space` lists the folder `scope`.
+fn has_folder(space: &Space, scope: &FolderScope) -> bool {
+    space
+        .folders
+        .iter()
+        .any(|f| f.root_id == scope.root && f.sub_path == scope.sub_path)
+}
+
 /// Requests that change the index (held back while it is being moved).
 fn writes(r: &Request) -> bool {
     !matches!(
@@ -219,6 +229,7 @@ impl Library {
             saved: Vec::new(),
             counts: Vec::new(),
             all_count: None,
+            folder_counts: Vec::new(),
             results: Results::default(),
             selected: None,
             scroll_to: None,
@@ -298,6 +309,7 @@ impl Library {
         self.saved.clear();
         self.counts.clear();
         self.all_count = None;
+        self.folder_counts.clear();
         self.facets.clear();
         self.spaces_known = false;
         self.results.clear();
@@ -351,6 +363,14 @@ impl Library {
 
     pub fn space_count(&self, id: SpaceId) -> Option<u64> {
         self.counts.iter().find(|(s, _)| *s == id).map(|(_, n)| *n)
+    }
+
+    /// Files in the folder `sub_path` of root `root`; `None` until the counts arrived.
+    pub fn folder_count(&self, root: RootId, sub_path: &str) -> Option<u64> {
+        self.folder_counts
+            .iter()
+            .find(|(r, p, _)| *r == root && p == sub_path)
+            .map(|(_, _, n)| *n)
     }
 
     pub fn root(&self, id: RootId) -> Option<&Root> {
@@ -496,10 +516,11 @@ impl Library {
         self.immediate = true;
     }
 
-    /// Whether the form restricts the search (the chosen space and the sort order do not count).
+    /// Whether the form restricts the search (the chosen space or folder and the sort order do not count).
     pub fn has_filters(&self) -> bool {
         let base = SearchForm {
             space: self.form.space,
+            folder: self.form.folder.clone(),
             sort: self.form.sort,
             sort_desc: self.form.sort_desc,
             ..SearchForm::default()
@@ -537,8 +558,19 @@ impl Library {
 
     /// The user clicked a space (or "Alle Dateien"): search at once.
     pub fn select_space(&mut self, space: Option<SpaceId>) {
-        if self.form.space != space {
+        if self.form.space != space || self.form.folder.is_some() {
             self.form.space = space;
+            self.form.folder = None;
+            self.immediate = true;
+        }
+    }
+
+    /// The user clicked a folder under `space`: only that folder is searched (the space is not selected then).
+    pub fn select_folder(&mut self, space: SpaceId, scope: FolderScope) {
+        let folder = Some((space, scope));
+        if self.form.folder != folder || self.form.space.is_some() {
+            self.form.folder = folder;
+            self.form.space = None;
             self.immediate = true;
         }
     }
@@ -550,15 +582,23 @@ impl Library {
     }
 
     pub fn reset_form(&mut self) {
-        let space = self.form.space;
+        let (space, folder) = (self.form.space, self.form.folder.clone());
         self.replace_form(SearchForm {
             space,
+            folder,
             ..SearchForm::default()
         });
     }
 
     pub fn load_saved(&mut self, q: &Query) {
-        self.replace_form(SearchForm::from_query(q));
+        let mut form = SearchForm::from_query(q);
+        // highlight the folder under the first space that has it (without one it is still searched, no highlight)
+        if let (Some((under, scope)), None) = (&mut form.folder, q.space)
+            && let Some(space) = self.spaces.iter().find(|s| has_folder(s, scope))
+        {
+            *under = space.id;
+        }
+        self.replace_form(form);
     }
 
     // ---- map -------------------------------------------------------------------------------------------------
@@ -612,12 +652,24 @@ impl Library {
                 }
             }
             Reply::MapClusters { r#gen, result } => self.map.apply(r#gen, result),
-            Reply::SpaceCounts { r#gen, counts, all } if engine::accept(self.counts_gen, r#gen) => {
+            Reply::SpaceCounts {
+                r#gen,
+                counts,
+                all,
+                folders,
+            } if engine::accept(self.counts_gen, r#gen) => {
                 self.counts = counts;
                 self.all_count = Some(all);
+                self.folder_counts = folders;
             }
             Reply::Spaces(Ok(spaces)) => {
-                if self.form.space.is_some_and(|s| !spaces.iter().any(|x| x.id == s)) {
+                let space_gone = self.form.space.is_some_and(|s| !spaces.iter().any(|x| x.id == s));
+                let folder_gone = self
+                    .form
+                    .folder
+                    .as_ref()
+                    .is_some_and(|(under, scope)| !spaces.iter().any(|s| s.id == *under && has_folder(s, scope)));
+                if space_gone || folder_gone {
                     self.select_space(None);
                 }
                 self.spaces = spaces;
@@ -1234,6 +1286,7 @@ mod tests {
             r#gen: counts_gen.unwrap(),
             counts: vec![(1, 5)],
             all: 5,
+            folders: vec![],
         };
         lib.handle(reply, &cat, Instant::now());
         assert_eq!(lib.all_count, Some(5));
@@ -1306,6 +1359,96 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// One frame without the start-up requests (their answers would replace the test's spaces): runs the live search
+    /// and sends what was queued; the answers are not awaited.
+    fn frame(lib: &mut Library, engine: &Engine) {
+        lib.started = true;
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        lib.tick(engine, &cat, Instant::now());
+    }
+
+    fn idle_engine() -> Engine {
+        let store: Arc<dyn deepdive_core::store::Store> =
+            Arc::new(deepdive_core::store::SqliteStore::open_in_memory().unwrap());
+        Engine::start(store, Arc::new(|| {}))
+    }
+
+    #[test]
+    fn selecting_a_folder_searches_only_it() {
+        use deepdive_core::query::FolderScope;
+        let engine = idle_engine();
+        let mut lib = library();
+        frame(&mut lib, &engine);
+        let scope = FolderScope::new(4, "2024/Rom");
+        lib.select_folder(3, scope.clone());
+        frame(&mut lib, &engine);
+        let q = lib.applied.clone().unwrap();
+        assert_eq!(q.folder, Some(scope.clone()));
+        assert_eq!(q.space, None);
+        assert_eq!(lib.form.folder, Some((3, scope)));
+        lib.select_space(Some(3));
+        frame(&mut lib, &engine);
+        let q = lib.applied.clone().unwrap();
+        assert_eq!((q.folder, q.space), (None, Some(3)));
+        assert_eq!(lib.form.folder, None);
+    }
+
+    #[test]
+    fn removed_folder_falls_back_to_all() {
+        use deepdive_core::query::FolderScope;
+        let engine = idle_engine();
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = library();
+        lib.spaces = vec![space(3, &[(4, "a"), (5, "")])];
+        frame(&mut lib, &engine);
+        lib.select_folder(3, FolderScope::new(4, "a"));
+        frame(&mut lib, &engine);
+        // another folder goes away: the selection stays
+        lib.handle(Reply::Spaces(Ok(vec![space(3, &[(4, "a")])])), &cat, Instant::now());
+        assert!(lib.form.folder.is_some());
+        // the selected folder goes away (or its space is deleted)
+        for spaces in [vec![space(3, &[(5, "")])], vec![]] {
+            lib.select_folder(3, FolderScope::new(4, "a"));
+            frame(&mut lib, &engine);
+            lib.handle(Reply::Spaces(Ok(spaces)), &cat, Instant::now());
+            assert_eq!((lib.form.folder.clone(), lib.form.space), (None, None));
+            frame(&mut lib, &engine);
+            let q = lib.applied.clone().unwrap();
+            assert_eq!((q.folder, q.space), (None, None), "a search for everything ran");
+        }
+    }
+
+    #[test]
+    fn folder_counts_come_with_space_counts() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = library();
+        assert_eq!(lib.folder_count(4, "a"), None);
+        lib.research();
+        let r#gen = lib.counts_gen;
+        let reply = Reply::SpaceCounts {
+            r#gen,
+            counts: vec![],
+            all: 9,
+            folders: vec![(4, "a".into(), 7), (4, String::new(), 9)],
+        };
+        lib.handle(reply, &cat, Instant::now());
+        assert_eq!(lib.folder_count(4, "a"), Some(7));
+        assert_eq!(lib.folder_count(4, ""), Some(9));
+        assert_eq!(lib.folder_count(5, "a"), None);
+    }
+
+    #[test]
+    fn reset_keeps_folder() {
+        use deepdive_core::query::FolderScope;
+        let mut lib = library();
+        lib.select_folder(3, FolderScope::new(4, "a"));
+        lib.form.text = "x".into();
+        lib.reset_form();
+        assert_eq!(lib.form.text, "");
+        assert_eq!(lib.form.folder, Some((3, FolderScope::new(4, "a"))));
+        assert!(!lib.has_filters(), "the folder is not a filter of the form");
     }
 
     #[test]

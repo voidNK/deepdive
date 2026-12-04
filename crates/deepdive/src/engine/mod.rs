@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use deepdive_core::model::{FileId, Root, RootId, Space, SpaceId};
-use deepdive_core::query::{Facet, MapCluster, MapRequest, Page, Query, SearchPage};
+use deepdive_core::query::{Facet, FolderScope, MapCluster, MapRequest, Page, Query, SearchPage};
 use deepdive_core::store::{FileDetail, FolderAdded, Store};
 
 pub enum Request {
@@ -90,6 +90,8 @@ pub enum Reply {
         r#gen: u64,
         counts: Vec<(SpaceId, u64)>,
         all: u64,
+        /// One entry per distinct (root, sub path) over all spaces.
+        folders: Vec<(RootId, String, u64)>,
     },
     /// The details of file `id` (the id travels along, so a late answer can be told from the current one).
     Detail {
@@ -324,20 +326,30 @@ fn serve_queries(rx: &Receiver<Request>, mut run: impl FnMut(Request)) {
     }
 }
 
-fn count(store: &dyn Store, space: Option<SpaceId>) -> anyhow::Result<u64> {
+fn count(store: &dyn Store, space: Option<SpaceId>, folder: Option<FolderScope>) -> anyhow::Result<u64> {
     let q = Query {
         space,
+        folder,
         ..Query::default()
     };
     Ok(store.search(&q, Page { offset: 0, limit: 1 })?.total)
 }
 
-fn space_counts(store: &dyn Store) -> anyhow::Result<(Vec<(SpaceId, u64)>, u64)> {
+type SpaceCounts = (Vec<(SpaceId, u64)>, u64, Vec<(RootId, String, u64)>);
+
+fn space_counts(store: &dyn Store) -> anyhow::Result<SpaceCounts> {
     let mut counts = Vec::new();
+    let mut folders: Vec<(RootId, String, u64)> = Vec::new();
     for s in store.list_spaces()? {
-        counts.push((s.id, count(store, Some(s.id))?));
+        counts.push((s.id, count(store, Some(s.id), None)?));
+        for f in &s.folders {
+            if !folders.iter().any(|(r, p, _)| *r == f.root_id && *p == f.sub_path) {
+                let n = count(store, None, Some(FolderScope::new(f.root_id, &f.sub_path)))?;
+                folders.push((f.root_id, f.sub_path.clone(), n));
+            }
+        }
     }
-    Ok((counts, count(store, None)?))
+    Ok((counts, count(store, None, None)?, folders))
 }
 
 fn answer(store: &dyn Store, request: Request, out: &Out) {
@@ -358,7 +370,12 @@ fn answer(store: &dyn Store, request: Request, out: &Out) {
             result: store.facet(&query, facet, limit).map_err(err),
         }),
         Request::SpaceCounts { r#gen } => match space_counts(store) {
-            Ok((counts, all)) => out.send(Reply::SpaceCounts { r#gen, counts, all }),
+            Ok((counts, all, folders)) => out.send(Reply::SpaceCounts {
+                r#gen,
+                counts,
+                all,
+                folders,
+            }),
             Err(e) => log::warn!("space counts failed: {e:#}"),
         },
         Request::Detail { id } => out.send(Reply::Detail {
@@ -785,12 +802,18 @@ mod tests {
         let (store, ids, _dirs) = store_with(&[("A", 2), ("B", 5)]);
         let (engine, _) = engine(store);
         engine.send(Request::SpaceCounts { r#gen: 1 });
-        let (counts, all) = wait(&engine, |r| match r {
-            Reply::SpaceCounts { counts, all, .. } => Some((counts, all)),
+        let (counts, all, folders) = wait(&engine, |r| match r {
+            Reply::SpaceCounts {
+                counts, all, folders, ..
+            } => Some((counts, all, folders)),
             _ => None,
         });
         assert_eq!(counts, [(ids[0], 2), (ids[1], 5)]);
         assert_eq!(all, 7);
+        // one entry per folder: the whole root of each space holds that space's files
+        let mut per_folder: Vec<u64> = folders.iter().map(|(_, _, n)| *n).collect();
+        per_folder.sort();
+        assert_eq!(per_folder, [2, 5]);
     }
 
     #[test]

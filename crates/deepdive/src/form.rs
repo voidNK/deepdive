@@ -3,7 +3,7 @@
 
 use chrono::NaiveDate;
 use deepdive_core::model::{FileKind, SpaceId, TagNs};
-use deepdive_core::query::{GpsFilter, Match, NumRange, Query, SortField, TagCond, TagOp};
+use deepdive_core::query::{FolderScope, GpsFilter, Match, NumRange, Query, SortField, TagCond, TagOp};
 use deepdive_core::store::FileDetail;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,6 +122,9 @@ pub struct SearchForm {
     pub min_rating: Option<u8>,
     pub only_errors: bool,
     pub space: Option<SpaceId>,
+    /// A single folder chosen in the sidebar: the space it was clicked under (for the highlight; 0 when no space is
+    /// known) and the scope. It is searched alone (the space is `None` then).
+    pub folder: Option<(SpaceId, FolderScope)>,
     pub sort: SortField,
     pub sort_desc: bool,
 }
@@ -176,6 +179,7 @@ impl Default for SearchForm {
             min_rating: None,
             only_errors: false,
             space: None,
+            folder: None,
             sort: SortField::TakenAt,
             sort_desc: true,
         }
@@ -420,7 +424,7 @@ impl SearchForm {
         Ok(Query {
             text: opt(&self.text),
             space: self.space,
-            folder: None,
+            folder: self.folder.as_ref().map(|(_, scope)| scope.clone()),
             kinds,
             taken_from: self.taken_from,
             taken_to: self.taken_to,
@@ -518,6 +522,7 @@ impl SearchForm {
             min_rating: q.min_rating,
             only_errors: q.only_errors,
             space: q.space,
+            folder: q.folder.clone().map(|scope| (q.space.unwrap_or(0), scope)),
             sort: q.sort,
             sort_desc: q.sort_desc,
             ..SearchForm::default()
@@ -906,6 +911,19 @@ mod tests {
         let q = r.to_query().unwrap();
         assert_eq!(SearchForm::from_query(&q).to_query().unwrap(), q);
         assert_eq!(SearchForm::from_query(&Query::default()), SearchForm::default());
+    }
+
+    #[test]
+    fn folder_maps_to_the_query_and_back() {
+        let scope = FolderScope::new(4, "2024/Rom");
+        let f = SearchForm {
+            folder: Some((3, scope.clone())),
+            ..Default::default()
+        };
+        let q = f.to_query().unwrap();
+        assert_eq!((q.space, q.folder.clone()), (None, Some(scope.clone())));
+        // the space it was clicked under is not part of the query: loading restores the scope
+        assert_eq!(SearchForm::from_query(&q).folder, Some((0, scope)));
     }
 
     fn detail(meta: MediaMeta) -> FileDetail {

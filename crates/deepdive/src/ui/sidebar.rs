@@ -3,7 +3,7 @@
 use chrono::{DateTime, Local};
 use deepdive_core::i18n::Catalog;
 use deepdive_core::model::{Root, RootId, RootStatus, Space, SpaceFolder, SpaceId};
-use deepdive_core::query::Facet;
+use deepdive_core::query::{Facet, FolderScope};
 use eframe::egui::{self, Color32, Sense, vec2};
 
 use super::filters;
@@ -158,11 +158,16 @@ fn folder_row(
             (Some(r), false) => format!("{}/{}", r.label, folder.sub_path),
             (None, _) => folder.root_id.to_string(),
         };
-        let text = with_count(&name, root.as_ref().map(|r| r.file_count));
+        let text = with_count(&name, lib.folder_count(folder.root_id, &folder.sub_path));
         if let Some(count) = missing {
             warning_sign(ui, &cat.trf("folder.withheld_tip", &[("count", &count.to_string())]));
         }
-        let mut label = ui.add(egui::Label::new(text).sense(Sense::click()));
+        let scope = FolderScope::new(folder.root_id, &folder.sub_path);
+        let selected = lib.form.folder == Some((space, scope.clone()));
+        let mut label = ui.selectable_label(selected, text);
+        if label.clicked() {
+            lib.select_folder(space, scope);
+        }
         if let Some(r) = &root {
             label = label.on_hover_text(folder_tooltip(cat, &lib.folder_label(folder), r));
         }
