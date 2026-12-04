@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Search: the IPTC text fields (person, event, category, place, city, region, country, creator, credit, job id) now
+  match a part of the value instead of the whole value, as before without regard to case; new field conditions
+  start with "contains".
+- Search form: IPTC fields on the left, EXIF and file fields beside them (one under the other in narrow windows),
+  so the whole form fits without scrolling in a normal window.
+- Info window: large Ko-fi and PayPal buttons with icons.
+
 ## 0.1.0-rc.2 – 2026-12-04 (pre-release)
 
 - Folder selection: the folders of a space can be selected one by one in the left column; the search then covers
