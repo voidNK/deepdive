@@ -107,6 +107,7 @@ macro_rules! contract_test_list {
                 pending_thumbs_pages_by_id,
                 batch_of_500_is_one_transaction_and_fast,
                 delete_files_cascades_tags_keywords_thumbs,
+                stats_count_the_index,
             ;
             query_cases:
                 empty_query_returns_all_sorted_by_taken_desc_nulls_last,
@@ -951,6 +952,69 @@ pub(crate) mod store_cases {
         assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
         assert!(s.pending_meta(1000, None).unwrap().is_empty());
     }
+    pub(crate) fn stats_count_the_index(h: &dyn Harness) {
+        use crate::store::IndexStats;
+        let s = h.store();
+        let empty = s.stats().unwrap();
+        // db_bytes: SQLite file size (+ -wal; page_count * page_size for the in-memory test store), PostgreSQL
+        // relation sizes: readable in both test setups.
+        assert!(empty.db_bytes.is_some_and(|b| b > 0));
+        assert_eq!(
+            IndexStats {
+                db_bytes: None,
+                ..empty
+            },
+            IndexStats {
+                thumb_bytes: Some(0),
+                ..IndexStats::default()
+            }
+        );
+
+        let (r, _d) = root(h);
+        let mut vid = sf("v.mp4", 1);
+        vid.kind = FileKind::Video;
+        vid.ext = "mp4".into();
+        s.upsert_scanned(r, &[sf("gps.jpg", 1), sf("bad.jpg", 1), sf("new.jpg", 1), vid])
+            .unwrap();
+        let (gps, bad, v) = (id_of(s, r, "gps.jpg"), id_of(s, r, "bad.jpg"), id_of(s, r, "v.mp4"));
+        let mut e = Extracted::default();
+        e.meta.lat = Some(41.9);
+        e.meta.lon = Some(12.5);
+        s.save_extracted(&[(gps, Ok(e)), (bad, Err("kaputt".into())), (v, Ok(Extracted::default()))])
+            .unwrap();
+        // one thumbnail saved (gps.jpg); bad.jpg and v.mp4 still await theirs; new.jpg awaits its metadata first
+        let p = s.pending_thumbs(0, 10, None).unwrap();
+        let first = p.iter().find(|p| p.id == gps).unwrap();
+        assert_eq!(s.save_thumbs(&[thumb_result(first, Some(preview_thumb()))]).unwrap(), 1);
+
+        let st = s.stats().unwrap();
+        assert!(st.db_bytes.is_some_and(|b| b > 0));
+        assert_eq!(
+            IndexStats {
+                db_bytes: None,
+                ..st.clone()
+            },
+            IndexStats {
+                db_bytes: None,
+                files: 4,
+                photos: 3,
+                videos: 1,
+                with_errors: 1,
+                meta_pending: 1,
+                with_gps: 1,
+                thumbs: 1,
+                thumbs_pending: 2,
+                thumb_bytes: Some(jpeg_5x3().len() as u64),
+            }
+        );
+        // same sets as the queries they mirror
+        assert_eq!(st.meta_pending as usize, s.pending_meta(100, None).unwrap().len());
+        assert_eq!(
+            st.thumbs_pending as usize,
+            s.pending_thumbs(0, 100, None).unwrap().len()
+        );
+    }
+
     pub(crate) fn delete_files_cascades_tags_keywords_thumbs(h: &dyn Harness) {
         let s = h.store();
         let (r, _d) = root(h);

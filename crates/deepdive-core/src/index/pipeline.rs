@@ -1028,6 +1028,9 @@ mod tests {
         fn requeue_thumbs_none(&self) -> anyhow::Result<u64> {
             self.inner.requeue_thumbs_none()
         }
+        fn stats(&self) -> anyhow::Result<crate::store::IndexStats> {
+            self.inner.stats()
+        }
         fn file_detail(&self, id: FileId) -> anyhow::Result<FileDetail> {
             self.inner.file_detail(id)
         }

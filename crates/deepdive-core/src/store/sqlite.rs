@@ -1,7 +1,7 @@
 //! SQLite implementation of `Store` (rusqlite, WAL, FTS5). All SQLite specifics live here.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,9 +14,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, Transactio
 pub use super::schema::SCHEMA_VERSION;
 use super::schema::{Dialect, MIGRATIONS, ddl, plan_migrations};
 use super::{
-    FileDetail, FolderAdded, FolderPlan, LOCK_TIMEOUT_SECS, META_COLS, META_DONE, META_ERROR, META_PENDING,
+    FileDetail, FolderAdded, FolderPlan, IndexStats, LOCK_TIMEOUT_SECS, META_COLS, META_DONE, META_ERROR, META_PENDING,
     PendingFile, PendingThumb, ScannedFile, Store, THUMB_DONE, THUMB_NONE, THUMB_PENDING, ThumbResult, disk_spellings,
-    kind_from, merged_sub, plan_add_folder, rel_under, root_label, status_from, status_str,
+    file_stats_sql, kind_from, merged_sub, plan_add_folder, rel_under, root_label, status_from, status_str,
     transfer::{Cell, ColType, Row, TableSpec, column_list, select_sql},
 };
 use crate::extract::{EXTRACTOR_VERSION, IO_ERROR_PREFIX, VANISHED_ERROR};
@@ -33,6 +33,8 @@ static MEM_COUNTER: AtomicUsize = AtomicUsize::new(0);
 pub struct SqliteStore {
     writer: Mutex<Connection>,
     reader: Mutex<Connection>,
+    /// The database file; `None` for the in-memory store.
+    path: Option<PathBuf>,
 }
 
 fn now_secs() -> i64 {
@@ -151,6 +153,7 @@ impl SqliteStore {
         Ok(Self {
             writer: Mutex::new(w),
             reader: Mutex::new(r),
+            path: Some(path.to_path_buf()),
         })
     }
 
@@ -185,6 +188,7 @@ impl SqliteStore {
         Ok(Self {
             writer: Mutex::new(w),
             reader: Mutex::new(r),
+            path: None,
         })
     }
 
@@ -918,6 +922,50 @@ impl Store for SqliteStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    fn stats(&self) -> Result<IndexStats> {
+        let c = lock(&self.reader)?;
+        let (files, photos, videos, with_errors, meta_pending, with_gps, thumbs_pending) =
+            c.query_row(&file_stats_sql(), [], |r| {
+                let n = |i: usize| r.get::<_, i64>(i).map(|v| u64::try_from(v).unwrap_or(0));
+                Ok((n(0)?, n(1)?, n(2)?, n(3)?, n(4)?, n(5)?, n(6)?))
+            })?;
+        let (thumbs, thumb_bytes) = c.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(length(jpeg)), 0) FROM thumbnail",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )?;
+        // File database: main file + `-wal`. In-memory store: the pages in use.
+        let db_bytes = match &self.path {
+            Some(p) => {
+                let mut wal = p.as_os_str().to_owned();
+                wal.push("-wal");
+                std::fs::metadata(p)
+                    .ok()
+                    .map(|m| m.len() + std::fs::metadata(&wal).map_or(0, |m| m.len()))
+            }
+            None => c
+                .query_row(
+                    "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .ok()
+                .and_then(|b| u64::try_from(b).ok()),
+        };
+        Ok(IndexStats {
+            db_bytes,
+            files,
+            photos,
+            videos,
+            with_errors,
+            meta_pending,
+            with_gps,
+            thumbs: u64::try_from(thumbs).unwrap_or(0),
+            thumbs_pending,
+            thumb_bytes: Some(u64::try_from(thumb_bytes).unwrap_or(0)),
+        })
+    }
+
     fn save_thumbs(&self, results: &[ThumbResult]) -> Result<u64> {
         self.with_tx(|tx| {
             let mut effective = 0u64;
@@ -1321,6 +1369,18 @@ mod tests {
 
     fn mem() -> SqliteStore {
         SqliteStore::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn stats_db_bytes_of_a_file_store_is_main_plus_wal() {
+        let d = tempdir().unwrap();
+        let p = d.path().join("index.db");
+        let s = SqliteStore::open(&p).unwrap();
+        s.create_space("A").unwrap();
+        let wal = d.path().join("index.db-wal");
+        let expect = std::fs::metadata(&p).unwrap().len() + std::fs::metadata(&wal).map_or(0, |m| m.len());
+        assert!(expect > 0);
+        assert_eq!(s.stats().unwrap().db_bytes, Some(expect));
     }
 
     #[test]

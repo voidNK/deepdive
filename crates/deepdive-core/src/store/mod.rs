@@ -50,6 +50,23 @@ pub(crate) const THUMB_PENDING: i64 = 0;
 pub(crate) const THUMB_DONE: i64 = 1;
 pub(crate) const THUMB_NONE: i64 = 2;
 
+/// One aggregate over `file` (joined to its root) for `Store::stats`: files, photos, videos, with errors, metadata
+/// pending, with GPS, thumbnails pending. The pending conditions are those of `pending_meta` / `pending_thumbs`, the
+/// error and GPS conditions those of the query compiler. Valid in both dialects.
+pub(crate) fn file_stats_sql() -> String {
+    format!(
+        "SELECT COUNT(*), \
+         COUNT(*) FILTER (WHERE f.kind = 'image'), \
+         COUNT(*) FILTER (WHERE f.kind = 'video'), \
+         COUNT(*) FILTER (WHERE f.error IS NOT NULL), \
+         COUNT(*) FILTER (WHERE f.meta_state = {META_PENDING} AND r.status <> 'offline'), \
+         COUNT(*) FILTER (WHERE f.lat IS NOT NULL AND f.lon IS NOT NULL), \
+         COUNT(*) FILTER (WHERE f.thumb_state = {THUMB_PENDING} AND f.meta_state <> {META_PENDING} \
+                          AND r.status <> 'offline') \
+         FROM file f JOIN root r ON r.id = f.root_id"
+    )
+}
+
 /// Typed `MediaMeta` columns of `file`, in the order of each backend's row conversion.
 pub(crate) const META_COLS: [&str; 41] = [
     "taken_at",
@@ -199,6 +216,28 @@ pub struct FileDetail {
     pub tags: Vec<RawTag>,
     pub error: Option<String>,
 }
+/// Counts and sizes of the index, for the statistics page. A value that cannot be read is `None` (shown as a dash),
+/// never an error.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IndexStats {
+    /// SQLite: main file + `-wal` (in-memory store: pages in use); PostgreSQL: sum of the relation sizes in the schema.
+    pub db_bytes: Option<u64>,
+    pub files: u64,
+    pub photos: u64,
+    pub videos: u64,
+    /// Same set as `Query { only_errors: true }`.
+    pub with_errors: u64,
+    /// Same set as `pending_meta(.., None)`: metadata still to be read, root not offline.
+    pub meta_pending: u64,
+    pub with_gps: u64,
+    /// Thumbnails present.
+    pub thumbs: u64,
+    /// Same set as `pending_thumbs(.., None)`.
+    pub thumbs_pending: u64,
+    /// Total stored thumbnail bytes.
+    pub thumb_bytes: Option<u64>,
+}
+
 pub trait Store: Send + Sync {
     /// Random id of this store, written once at schema init (table `store_info`, not copied by `copy_store`). Two
     /// handles on the same database return the same id.
@@ -259,6 +298,8 @@ pub trait Store: Send + Sync {
     fn thumbnail(&self, id: FileId) -> Result<Option<Thumb>>;
     /// NONE -> PENDING for all files (the app calls this when ffmpeg becomes available). Returns the count.
     fn requeue_thumbs_none(&self) -> Result<u64>;
+    /// Counts and sizes of the whole index (all roots, offline ones included, except where noted on `IndexStats`).
+    fn stats(&self) -> Result<IndexStats>;
     fn file_detail(&self, id: FileId) -> Result<FileDetail>;
     fn update_root_count(&self, root: RootId) -> Result<()>;
 

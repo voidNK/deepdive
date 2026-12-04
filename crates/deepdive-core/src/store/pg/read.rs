@@ -8,7 +8,9 @@ use super::PgStore;
 use crate::model::{FileId, MediaMeta, RawTag, RootId, TagNs, Thumb, ThumbSource};
 use crate::query::sql::{PgDialect, SqlValue, compile_map_clusters, compile_where};
 use crate::query::{Facet, Hit, MapCluster, MapRequest, Page, Query, SearchPage, SortField};
-use crate::store::{FileDetail, META_COLS, META_PENDING, PendingThumb, THUMB_PENDING, kind_from};
+use crate::store::{
+    FileDetail, IndexStats, META_COLS, META_PENDING, PendingThumb, THUMB_PENDING, file_stats_sql, kind_from,
+};
 
 type Param = Box<dyn ToSql + Sync>;
 
@@ -329,4 +331,36 @@ pub(super) fn saved_searches(store: &PgStore) -> Result<Vec<(i64, String, Query)
                 .map(|q| (r.get(0), r.get(1), q))
         })
         .collect())
+}
+
+pub(super) fn stats(store: &PgStore) -> Result<IndexStats> {
+    let mut c = store.conn()?;
+    let f = c.query_one(&file_stats_sql(), &[])?;
+    let t = c.query_one(
+        "SELECT COUNT(*), COALESCE(SUM(octet_length(jpeg)), 0)::bigint FROM thumbnail",
+        &[],
+    )?;
+    // Sizes need no special rights for the schema's own tables; whatever goes wrong here is a missing number.
+    let db_bytes = c
+        .query_one(
+            "SELECT SUM(pg_total_relation_size(c.oid))::bigint FROM pg_class c \
+             WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind = 'r'",
+            &[],
+        )
+        .ok()
+        .and_then(|r| r.get::<_, Option<i64>>(0))
+        .and_then(|b| u64::try_from(b).ok());
+    let n = |r: &Row, i: usize| u64::try_from(r.get::<_, i64>(i)).unwrap_or(0);
+    Ok(IndexStats {
+        db_bytes,
+        files: n(&f, 0),
+        photos: n(&f, 1),
+        videos: n(&f, 2),
+        with_errors: n(&f, 3),
+        meta_pending: n(&f, 4),
+        with_gps: n(&f, 5),
+        thumbs: n(&t, 0),
+        thumbs_pending: n(&f, 6),
+        thumb_bytes: Some(n(&t, 1)),
+    })
 }

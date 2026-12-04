@@ -19,9 +19,9 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::schema::{Dialect, MIGRATIONS, SCHEMA_VERSION, ddl, plan_migrations};
 use super::{
-    FileDetail, FolderAdded, FolderPlan, LOCK_TIMEOUT_SECS, META_ERROR, META_PENDING, PendingFile, PendingThumb,
-    ScannedFile, Store, THUMB_PENDING, ThumbResult, disk_spellings, kind_from, merged_sub, plan_add_folder, rel_under,
-    root_label, status_from, status_str,
+    FileDetail, FolderAdded, FolderPlan, IndexStats, LOCK_TIMEOUT_SECS, META_ERROR, META_PENDING, PendingFile,
+    PendingThumb, ScannedFile, Store, THUMB_PENDING, ThumbResult, disk_spellings, kind_from, merged_sub,
+    plan_add_folder, rel_under, root_label, status_from, status_str,
     transfer::{Row, TableSpec},
 };
 use crate::config::{PgConfig, SslMode};
@@ -824,6 +824,10 @@ impl Store for PgStore {
 
     fn requeue_thumbs_none(&self) -> Result<u64> {
         write::requeue_thumbs_none(self)
+    }
+
+    fn stats(&self) -> Result<IndexStats> {
+        read::stats(self)
     }
 
     fn file_detail(&self, id: FileId) -> Result<FileDetail> {
