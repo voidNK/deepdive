@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-rc.2 – 2026-12-04 (pre-release)
 
 - Folder selection: the folders of a space can be selected one by one in the left column; the search then covers
   only that folder and its subfolders. Saved searches remember the folder; searches saved by 0.1.0 load unchanged.
