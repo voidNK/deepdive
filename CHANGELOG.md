@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-rc.3 – 2026-12-04 (pre-release)
 
 - Search: the IPTC text fields (person, event, category, place, city, region, country, creator, credit, job id) now
   match a part of the value instead of the whole value, as before without regard to case; new field conditions
