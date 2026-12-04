@@ -386,34 +386,34 @@ fn compile_conds(q: &Query, b: &mut Builder) {
     b.keywords(q);
     for p in &q.persons {
         let ph = b.text(p);
-        let c = d.eq_ci("fp.name", &ph);
+        let c = d.contains_ci("fp.name", &ph);
         b.conds.push(format!(
             "EXISTS (SELECT 1 FROM file_person fp WHERE fp.file_id = f.id AND {c})"
         ));
     }
-    b.eq("f.event", &q.event);
+    b.contains("f.event", &q.event);
     if let Some(cat) = &q.category {
         let ph = b.text(cat);
-        let (c1, c2) = (d.eq_ci("f.category", &ph), d.eq_ci("fc.category", &ph));
+        let (c1, c2) = (d.contains_ci("f.category", &ph), d.contains_ci("fc.category", &ph));
         b.conds.push(format!(
             "({c1} OR EXISTS (SELECT 1 FROM file_category fc WHERE fc.file_id = f.id AND {c2}))"
         ));
     }
-    b.eq("f.sublocation", &q.sublocation);
-    b.eq("f.city", &q.city);
-    b.eq("f.region", &q.region);
-    b.eq("f.country", &q.country);
-    b.eq("f.creator", &q.creator);
+    b.contains("f.sublocation", &q.sublocation);
+    b.contains("f.city", &q.city);
+    b.contains("f.region", &q.region);
+    b.contains("f.country", &q.country);
+    b.contains("f.creator", &q.creator);
     if let Some(v) = &q.credit_or_source {
         let ph = b.text(v);
         b.conds.push(format!(
             "({} OR {})",
-            d.eq_ci("f.credit", &ph),
-            d.eq_ci("f.source", &ph)
+            d.contains_ci("f.credit", &ph),
+            d.contains_ci("f.source", &ph)
         ));
     }
     b.contains("f.description", &q.caption_contains);
-    b.eq("f.job_id", &q.job_id);
+    b.contains("f.job_id", &q.job_id);
     if let Some(r) = q.min_rating {
         let ph = b.p(SqlValue::Int(r as i64));
         b.conds.push(format!("f.rating >= {ph}"));

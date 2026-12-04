@@ -1395,6 +1395,17 @@ pub(crate) mod query_cases {
             ..q()
         };
         assert_eq!(names(&fx, &c), vec!["rome.jpg"]);
+        // text fields match a part of the value, without regard to case
+        let part = Query {
+            city: Some("AILAN".into()),
+            ..q()
+        };
+        assert_eq!(names(&fx, &part), vec!["milan.jpg"]);
+        let person = Query {
+            persons: vec!["BE".into()],
+            ..q()
+        };
+        assert_eq!(names(&fx, &person), vec!["milan.jpg"]);
         let r = Query {
             min_rating: Some(4),
             ..q()
