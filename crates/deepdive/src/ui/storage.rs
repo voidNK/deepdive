@@ -4,7 +4,7 @@
 use deepdive_core::config::Backend;
 use eframe::egui::{self, RichText};
 
-use super::settings::{FIELD_WIDTH, rows, section, text_field};
+use super::settings::{field_width, rows, section, text_field};
 use crate::app::App;
 use crate::settings::{PickFor, SSL_MODES, ssl_key};
 use crate::storage_move::{Move, OldStore, TestOk, sqlite_path};
@@ -130,7 +130,7 @@ fn target_form(app: &mut App, ui: &mut egui::Ui) {
         ui.add(
             egui::TextEdit::singleline(&mut form.pg_password)
                 .password(true)
-                .desired_width(FIELD_WIDTH),
+                .desired_width(field_width(ui)),
         )
         .labelled_by(label);
         ui.end_row();

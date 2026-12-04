@@ -851,6 +851,84 @@ fn settings_page_survives_view_switch() {
     );
 }
 
+/// A folder dialog that stays open until the test lets it answer.
+struct GatedPicker {
+    open: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    folder: PathBuf,
+}
+
+impl deepdive::picker::FolderPicker for GatedPicker {
+    fn pick_folder(&self) -> Option<PathBuf> {
+        let _ = self.open.lock().unwrap().recv();
+        Some(self.folder.clone())
+    }
+
+    fn pick_file(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[test]
+fn running_settings_work_continues_across_page_switches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    let (release, gate) = std::sync::mpsc::channel();
+    h.state_mut().set_folder_picker(Arc::new(GatedPicker {
+        open: std::sync::Mutex::new(gate),
+        folder: other.clone(),
+    }));
+    h.get_by_label("Settings").click();
+    h.run();
+    settings_page(&mut h, "Storage");
+    h.get_by_label("SQLite file").click();
+    h.run();
+    h.get_by_label("Browse …").click();
+    h.run();
+    // the dialog is open: leave the page and come back
+    settings_page(&mut h, "General");
+    assert!(h.query_by_label("SQLite file").is_none());
+    wait_ms(&mut h, 100);
+    settings_page(&mut h, "Storage");
+    release.send(()).unwrap();
+    let shown = other.join("deepdive.sqlite").display().to_string();
+    step_until(&mut h, "the picked folder", |h| {
+        h.get_all_by_role(Role::TextInput)
+            .any(|n| n.value().as_deref() == Some(shown.as_str()))
+    });
+}
+
+#[test]
+fn settings_fit_a_narrower_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut h = harness_picking(tmp.path(), &other);
+    h.set_size(eframe::egui::vec2(1100.0, 900.0));
+    h.run();
+    h.get_by_label("Settings").click();
+    h.run();
+    // the details column (340 px) and the collapsed margins stay to the right of the page
+    let page_right = 1100.0 - 340.0;
+    let right_edge = |n: &egui_kittest::Node| n.accesskit_node().bounding_box().map_or(f64::MAX, |r| r.x1);
+    settings_page(&mut h, "Map");
+    let url = right_edge(&h.get_by_role_and_label(Role::TextInput, "Tile URL"));
+    assert!(url <= page_right, "tile URL field reaches {url}");
+    settings_page(&mut h, "Storage");
+    h.get_by_label("SQLite file").click();
+    h.run();
+    let browse = right_edge(&h.get_by_label("Browse …"));
+    assert!(browse <= page_right, "Browse button reaches {browse}");
+    h.get_by_label("Browse …").click();
+    let shown = other.join("deepdive.sqlite").display().to_string();
+    step_until(&mut h, "the picked folder", |h| {
+        h.get_all_by_role(Role::TextInput)
+            .any(|n| n.value().as_deref() == Some(shown.as_str()))
+    });
+}
+
 #[test]
 fn map_setting_is_off_by_default_and_saves() {
     let tmp = tempfile::tempdir().unwrap();

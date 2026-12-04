@@ -1,0 +1,1986 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use deepdive::app::App;
+use deepdive::dirs::Dirs;
+use deepdive::form::Field;
+use deepdive::picker::FixedPicker;
+use deepdive_core::config::Config;
+use deepdive_core::model::FileKind;
+use deepdive_core::store::{FolderAdded, ScannedFile};
+use eframe::egui::accesskit::{Role, Toggled};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+const LEFT: &str = "Spaces and filters";
+const CENTER: &str = "Results";
+const RIGHT: &str = "Details";
+
+fn harness(base: &Path) -> Harness<'static, App> {
+    let cfg = Config {
+        language: Some("en".into()),
+        scan_on_start: false,
+        ..Config::default()
+    };
+    let app = App::for_test(Dirs::in_dir(base), cfg);
+    Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_context_setup(egui_extras::install_image_loaders)
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app)
+}
+
+/// Steps the harness until `done` holds; the store opens on a background thread.
+fn step_until(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&Harness<'static, App>) -> bool) {
+    let start = Instant::now();
+    while !done(h) {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+}
+
+/// Steps for at least `ms` so that the 300 ms quiet time of the live search passes.
+fn wait_ms(h: &mut Harness<'static, App>, ms: u64) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(ms) {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+}
+
+/// Focuses the (first) text field named `label` and types `text` into it.
+fn type_into(h: &mut Harness<'static, App>, label: &str, text: &str) {
+    h.get_all_by_role_and_label(Role::TextInput, label)
+        .next()
+        .unwrap()
+        .focus();
+    h.run();
+    h.get_all_by_role_and_label(Role::TextInput, label)
+        .next()
+        .unwrap()
+        .type_text(text);
+    h.run();
+}
+
+#[test]
+fn shows_three_columns_and_collapses_both_sides() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    step_until(&mut h, "the three columns", |h| h.query_by_label(LEFT).is_some());
+    h.run();
+    assert!(h.query_by_label(CENTER).is_some());
+    assert!(h.query_by_label(RIGHT).is_some());
+
+    h.get_by_label("Collapse left column").click();
+    h.run();
+    assert!(h.query_by_label(LEFT).is_none(), "left column must be gone");
+    assert!(h.query_by_label(CENTER).is_some());
+    h.get_by_label("Expand left column").click();
+    h.run();
+    assert!(h.query_by_label(LEFT).is_some(), "left column must be back");
+
+    h.get_by_label("Collapse right column").click();
+    h.run();
+    assert!(h.query_by_label(RIGHT).is_none(), "right column must be gone");
+    h.get_by_label("Expand right column").click();
+    h.run();
+    assert!(h.query_by_label(RIGHT).is_some(), "right column must be back");
+}
+
+/// A folder with three JPEGs; returns its path.
+fn sample_dir(base: &Path) -> PathBuf {
+    let dir = base.join("Fotos");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..3 {
+        std::fs::write(dir.join(format!("bild{i}.jpg")), deepdive_testkit::jpeg_image(32, 24)).unwrap();
+    }
+    dir
+}
+
+fn ready(h: &mut Harness<'static, App>) {
+    step_until(h, "the library", |h| h.query_by_label(LEFT).is_some());
+    h.run();
+}
+
+/// A harness whose folder dialog returns `folder`.
+fn harness_picking(base: &Path, folder: &Path) -> Harness<'static, App> {
+    let mut h = harness(base);
+    h.state_mut().set_folder_picker(Arc::new(FixedPicker::folder(folder)));
+    ready(&mut h);
+    h
+}
+
+/// Puts a space "Familie" with the sample folder and its three files straight into the store.
+fn seed(h: &mut Harness<'static, App>, dir: &Path) {
+    let store = h.state().store().unwrap().clone();
+    let space = store.create_space("Familie").unwrap();
+    let FolderAdded::NewRoot(root) = store.add_folder(space, dir).unwrap() else {
+        panic!("expected a new root");
+    };
+    let files: Vec<ScannedFile> = (0..3)
+        .map(|i| ScannedFile {
+            rel_path: format!("bild{i}.jpg"),
+            name: format!("bild{i}.jpg"),
+            ext: "jpg".into(),
+            kind: FileKind::Image,
+            size: 100,
+            mtime: 1_700_000_000 + i,
+        })
+        .collect();
+    store.upsert_scanned(root, &files).unwrap();
+    store.update_root_count(root).unwrap();
+    h.state_mut().refresh_library();
+    step_until(h, "three files", |h| {
+        h.query_by_label("Hits: 3").is_some() && h.query_by_label("Familie (3)").is_some()
+    });
+}
+
+#[test]
+fn create_rename_delete_space() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+
+    h.get_by_label("+ New space").click();
+    h.run();
+    h.get_by_label("Name").type_text("Urlaub");
+    h.run();
+    h.get_by_label("Create").click();
+    step_until(&mut h, "the new space", |h| h.query_by_label("Urlaub (0)").is_some());
+
+    h.get_by_label("Urlaub (0)").click_secondary();
+    h.run();
+    h.get_by_label("Rename …").click();
+    h.run();
+    h.get_by_label("Name").type_text("2");
+    h.run();
+    h.get_by_label("Rename").click();
+    step_until(&mut h, "the renamed space", |h| {
+        h.query_by_label("Urlaub2 (0)").is_some()
+    });
+
+    h.get_by_label("Urlaub2 (0)").click_secondary();
+    h.run();
+    h.get_by_label("Delete …").click();
+    h.run();
+    h.get_by_label("Delete").click();
+    step_until(&mut h, "the space gone", |h| h.query_by_label("Urlaub2 (0)").is_none());
+    assert!(h.state().store().unwrap().list_spaces().unwrap().is_empty());
+}
+
+#[test]
+fn add_folder_via_injected_picker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    h.state().store().unwrap().create_space("Familie").unwrap();
+    h.state_mut().refresh_library();
+    step_until(&mut h, "the space", |h| h.query_by_label("Familie (0)").is_some());
+
+    h.get_by_label("Familie (0)").click_secondary();
+    h.run();
+    h.get_by_label("Add folder …").click();
+    step_until(&mut h, "the folder under the space", |h| {
+        h.query_by_label_contains("Fotos").is_some()
+    });
+    let spaces = h.state().store().unwrap().list_spaces().unwrap();
+    assert_eq!(spaces[0].folders.len(), 1);
+    assert!(
+        h.query_by_label_contains("new folder").is_some(),
+        "the result is announced"
+    );
+}
+
+#[test]
+fn deleting_last_space_of_root_asks_before_removing_index_entries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+
+    h.get_by_label("Familie (3)").click_secondary();
+    h.run();
+    h.get_by_label("Delete …").click();
+    h.run();
+    assert!(
+        h.query_by_label_contains(&dir.to_string_lossy()).is_some(),
+        "the question names the folder"
+    );
+    h.get_by_label("Cancel").click();
+    h.run();
+    let store = h.state().store().unwrap().clone();
+    assert_eq!(store.list_spaces().unwrap().len(), 1);
+    assert_eq!(store.roots().unwrap().len(), 1);
+    assert!(h.query_by_label("Familie (3)").is_some());
+
+    h.get_by_label("Familie (3)").click_secondary();
+    h.run();
+    h.get_by_label("Delete …").click();
+    h.run();
+    h.get_by_label("Delete").click();
+    step_until(&mut h, "root removed", |_| store.roots().unwrap().is_empty());
+    assert!(store.list_spaces().unwrap().is_empty());
+}
+
+#[test]
+fn invalid_filter_shows_error_and_keeps_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+
+    h.get_by_label("+ more filters …").click();
+    h.run();
+    type_into(&mut h, "ISO", "abc");
+    wait_ms(&mut h, 600);
+    assert!(h.state().lib.errors().iter().any(|e| e.field == Field::IsoMin));
+    assert!(h.query_by_label("Hits: 3").is_some(), "the last valid search stays");
+
+    // A valid change searches again after the quiet time.
+    h.state_mut().lib.form.iso_min.clear();
+    h.state_mut().lib.form.iso_max = "100".into();
+    wait_ms(&mut h, 600);
+    assert!(h.state().lib.errors().is_empty());
+    step_until(&mut h, "the new search", |h| h.query_by_label("Hits: 0").is_some());
+}
+
+#[test]
+fn saved_search_roundtrip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+
+    h.get_by_label("+ more filters …").click();
+    h.run();
+    type_into(&mut h, "City", "Berlin");
+    wait_ms(&mut h, 600);
+    h.get_by_label("Save as …").click();
+    h.run();
+    h.get_by_label("Name").type_text("Weihnachten");
+    h.run();
+    h.get_by_label("Save").click();
+    step_until(&mut h, "the saved search", |h| {
+        h.query_by_label("Weihnachten").is_some()
+    });
+
+    h.get_by_label("Reset").click();
+    h.run();
+    assert_eq!(h.state().lib.form.city, "");
+    h.get_by_label("Weihnachten").click();
+    h.run();
+    assert_eq!(h.state().lib.form.city, "Berlin");
+}
+
+/// A space with the sample folder but no known files yet; returns the root.
+fn seed_empty(h: &mut Harness<'static, App>, dir: &Path) -> i64 {
+    let store = h.state().store().unwrap().clone();
+    let space = store.create_space("Familie").unwrap();
+    let FolderAdded::NewRoot(root) = store.add_folder(space, dir).unwrap() else {
+        panic!("expected a new root");
+    };
+    h.state_mut().refresh_library();
+    step_until(h, "the folder", |h| h.query_by_label("Familie (0)").is_some());
+    root
+}
+
+#[test]
+fn index_now_shows_progress_and_refreshes_counts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_empty(&mut h, &dir);
+    assert!(h.query_by_label("All files (0)").is_some());
+
+    h.get_by_label("Index now").click();
+    step_until(&mut h, "all files indexed", |h| {
+        h.query_by_label("All files (3)").is_some()
+    });
+    step_until(&mut h, "the run to end", |h| !h.state().index.is_running());
+    // the summary of the finished run opens the details
+    step_until(&mut h, "the last run summary", |h| {
+        h.query_by_label("Last run: 3 new, 0 changed, 0 deleted, 0 errors")
+            .is_some()
+    });
+    h.get_by_label("Last run: 3 new, 0 changed, 0 deleted, 0 errors")
+        .click();
+    h.run();
+    assert!(h.query_by_label("3 new, 0 changed, 0 deleted, 0 errors").is_some());
+    let store = h.state().store().unwrap().clone();
+    let page = store
+        .search(
+            &deepdive_core::query::Query::default(),
+            deepdive_core::query::Page { offset: 0, limit: 10 },
+        )
+        .unwrap();
+    for hit in page.hits {
+        assert!(store.thumbnail(hit.id).unwrap().is_some(), "thumbnail of {}", hit.id);
+    }
+}
+
+#[test]
+fn missing_files_are_only_removed_after_confirmation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Laufwerk");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness_picking(tmp.path(), &dir);
+    let root = seed_empty(&mut h, &dir);
+    // 120 files are known, only 20 are on the disk (the share is "not mounted")
+    let store = h.state().store().unwrap().clone();
+    let known: Vec<ScannedFile> = (0..120)
+        .map(|i| ScannedFile {
+            rel_path: format!("b{i}.jpg"),
+            name: format!("b{i}.jpg"),
+            ext: "jpg".into(),
+            kind: FileKind::Image,
+            size: 1,
+            mtime: 5,
+        })
+        .collect();
+    store.upsert_scanned(root, &known).unwrap();
+    store.update_root_count(root).unwrap();
+    for f in &known[..20] {
+        std::fs::write(dir.join(&f.rel_path), deepdive_testkit::jpeg_image(16, 16)).unwrap();
+    }
+    h.state_mut().refresh_library();
+
+    let space = h.state().lib.spaces[0].id;
+    h.state_mut().lib.open_space = Some(space);
+    h.get_by_label("Index now").click();
+    let warning = "100 files in this folder are missing. Nothing is removed until you confirm.";
+    step_until(&mut h, "the warning", |h| h.query_by_label(warning).is_some());
+    step_until(&mut h, "the run to end", |h| !h.state().index.is_running());
+    assert_eq!(store.roots().unwrap()[0].file_count, 120, "nothing was deleted");
+
+    let label = h.state().lib.roots[0].label.clone();
+    h.get_by_label(&format!("{label} (120)")).click_secondary();
+    h.run();
+    h.get_by_label("Really remove missing files …").click();
+    h.run();
+    assert!(
+        h.query_by_label_contains("Removing only deletes index entries, not files.")
+            .is_some()
+    );
+    h.get_by_label("Remove entries").click();
+    step_until(&mut h, "the entries to go", |_| {
+        store.roots().unwrap()[0].file_count == 20
+    });
+    step_until(&mut h, "the warning to go", |h| h.query_by_label(warning).is_none());
+}
+
+fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rs_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn ui_code_never_touches_the_store() {
+    const FORBIDDEN: [&str; 11] = [
+        ".search(",
+        ".facet(",
+        ".file_detail(",
+        ".thumbnail(",
+        "open_store(",
+        "run_index(",
+        "run_thumbs(",
+        "copy_store(",
+        "std::fs::",
+        ".map_clusters(",
+        "read_instance_id(",
+    ];
+    let mut files = Vec::new();
+    rs_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui"), &mut files);
+    assert!(!files.is_empty());
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for word in FORBIDDEN {
+            assert!(!text.contains(word), "{} contains {word}", file.display());
+        }
+    }
+}
+
+// ---- results: grid and list ---------------------------------------------------------------------------------
+
+/// A space with one folder and `n` files named `foto0000.jpg` ... in the store (no thumbnails).
+fn seed_many(h: &mut Harness<'static, App>, dir: &Path, n: usize) {
+    let store = h.state().store().unwrap().clone();
+    let space = store.create_space("Viele").unwrap();
+    let FolderAdded::NewRoot(root) = store.add_folder(space, dir).unwrap() else {
+        panic!("expected a new root");
+    };
+    let files: Vec<ScannedFile> = (0..n)
+        .map(|i| ScannedFile {
+            rel_path: format!("foto{i:04}.jpg"),
+            name: format!("foto{i:04}.jpg"),
+            ext: "jpg".into(),
+            kind: FileKind::Image,
+            size: 100,
+            mtime: 1_700_000_000 + i as i64,
+        })
+        .collect();
+    store.upsert_scanned(root, &files).unwrap();
+    store.update_root_count(root).unwrap();
+    h.state_mut().refresh_library();
+}
+
+fn loaded(h: &Harness<'static, App>) -> usize {
+    h.state().lib.results.hits.len()
+}
+
+#[test]
+fn grid_shows_hits_and_selects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    h.run();
+    for i in 0..3 {
+        let name = format!("bild{i}.jpg");
+        assert!(h.query_by_role_and_label(Role::Button, &name).is_some(), "tile {name}");
+    }
+    // Nothing selected: the name only appears on the tile.
+    assert_eq!(h.query_all_by_label("bild1.jpg").count(), 1);
+    h.get_by_role_and_label(Role::Button, "bild1.jpg").click();
+    h.run();
+    assert_eq!(
+        h.query_all_by_label("bild1.jpg").count(),
+        2,
+        "the details column shows the name"
+    );
+    assert_eq!(h.query_all_by_label("bild0.jpg").count(), 1);
+}
+
+#[test]
+fn arrow_keys_move_the_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    h.run();
+    let selected = |h: &Harness<'static, App>| h.state().lib.selected_hit().map(|x| x.name.clone());
+    assert_eq!(selected(&h), None);
+    h.key_press(eframe::egui::Key::ArrowRight);
+    h.run();
+    let first = selected(&h).expect("the first arrow selects the first hit");
+    h.key_press(eframe::egui::Key::ArrowRight);
+    h.run();
+    let second = selected(&h).unwrap();
+    assert_ne!(first, second);
+    h.key_press(eframe::egui::Key::ArrowLeft);
+    h.run();
+    assert_eq!(selected(&h), Some(first));
+}
+
+#[test]
+fn arrow_keys_work_after_a_click_but_not_with_a_focused_slider() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "bild0.jpg").click();
+    h.run();
+    let before = h.state().lib.selected;
+    h.key_press(eframe::egui::Key::ArrowRight);
+    h.run();
+    assert_ne!(
+        h.state().lib.selected,
+        before,
+        "arrows move the selection after a click on a tile"
+    );
+    // A focused slider keeps the arrows for itself.
+    h.get_by_role_and_label(Role::SpinButton, "Tile size").focus();
+    h.run();
+    let before = h.state().lib.selected;
+    h.key_press(eframe::egui::Key::ArrowRight);
+    h.run();
+    assert_eq!(h.state().lib.selected, before);
+}
+
+#[test]
+fn list_sort_by_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    h.get_by_label("List").click();
+    h.run();
+    let y = |h: &Harness<'static, App>, name: &str| h.get_all_by_label(name).next().unwrap().rect().min.y;
+    h.get_by_role_and_label(Role::Button, "Name").click();
+    wait_ms(&mut h, 500);
+    assert!(y(&h, "bild0.jpg") < y(&h, "bild1.jpg") && y(&h, "bild1.jpg") < y(&h, "bild2.jpg"));
+    h.get_by_role_and_label(Role::Button, "Name").click();
+    wait_ms(&mut h, 500);
+    assert!(y(&h, "bild2.jpg") < y(&h, "bild1.jpg") && y(&h, "bild1.jpg") < y(&h, "bild0.jpg"));
+    // Column titles of the list.
+    for title in ["Date taken", "Camera", "Path", "Type"] {
+        assert!(h.query_all_by_label(title).count() > 0, "column {title}");
+    }
+}
+
+#[test]
+fn thousand_hits_load_lazily() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_many(&mut h, &dir, 1000);
+    step_until(&mut h, "the first page", |h| h.query_by_label("Hits: 1,000").is_some());
+    h.run();
+    assert_eq!(loaded(&h), 200, "only the first page at the start");
+    // Scroll down to about hit 190: the next page is asked for.
+    h.event(eframe::egui::Event::PointerMoved(eframe::egui::pos2(700.0, 500.0)));
+    h.event(eframe::egui::Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Point,
+        delta: eframe::egui::vec2(0.0, -8000.0),
+        phase: eframe::egui::TouchPhase::Move,
+        source: eframe::egui::MouseWheelSource::Unknown,
+        modifiers: Default::default(),
+    });
+    step_until(&mut h, "the second page", |h| loaded(h) >= 400);
+    wait_ms(&mut h, 300);
+    assert_eq!(
+        loaded(&h),
+        400,
+        "one page at a time, nothing beyond what scrolling asked for"
+    );
+}
+
+#[test]
+fn empty_results_explain_themselves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    step_until(&mut h, "the hint", |h| {
+        h.query_by_label("Create a space and add a folder.").is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Create space").click();
+    h.run();
+    assert!(
+        h.state().lib.dialog.is_some(),
+        "the button starts the new-space question"
+    );
+}
+
+// ---- details and actions ------------------------------------------------------------------------------------
+
+use deepdive::actions::RecordingLauncher;
+use deepdive_core::model::{Extracted, MediaMeta, RootStatus};
+
+/// Seeds the sample folder, gives `bild1.jpg` a camera, GPS and a day, and installs a recording launcher.
+fn seed_with_camera(h: &mut Harness<'static, App>, dir: &Path) -> Arc<RecordingLauncher> {
+    seed(h, dir);
+    let launcher = Arc::new(RecordingLauncher::default());
+    h.state_mut().set_launcher(launcher.clone());
+    let id = h
+        .state()
+        .lib
+        .results
+        .hits
+        .iter()
+        .find(|x| x.name == "bild1.jpg")
+        .unwrap()
+        .id;
+    let extracted = Extracted {
+        meta: MediaMeta {
+            taken_at: Some("2024-05-17T14:03:00".into()),
+            make: Some("Canon".into()),
+            model: Some("EOS R5".into()),
+            lat: Some(52.52),
+            lon: Some(13.405),
+            ..MediaMeta::default()
+        },
+        ..Extracted::default()
+    };
+    h.state()
+        .store()
+        .unwrap()
+        .save_extracted(&[(id, Ok(extracted))])
+        .unwrap();
+    h.run();
+    launcher
+}
+
+fn select_and_wait_for_detail(h: &mut Harness<'static, App>, name: &str) {
+    h.get_by_role_and_label(Role::Button, name).click();
+    step_until(h, "the details", |h| h.state().lib.detail.is_some());
+    h.run();
+}
+
+#[test]
+fn similar_menu_sets_form() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_with_camera(&mut h, &dir);
+    select_and_wait_for_detail(&mut h, "bild1.jpg");
+    assert!(h.query_by_label("Canon EOS R5").is_some(), "the camera is shown");
+    h.get_by_label("Find similar").click();
+    h.run();
+    h.get_by_label("Same camera").click();
+    h.run();
+    let form = &h.state().lib.form;
+    assert_eq!(form.make.as_deref(), Some("Canon"));
+    assert_eq!(form.model.as_deref(), Some("EOS R5"));
+}
+
+#[test]
+fn files_without_metadata_cannot_be_searched_for_similar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_with_camera(&mut h, &dir);
+    select_and_wait_for_detail(&mut h, "bild0.jpg");
+    // Nothing to search by: the whole menu is disabled.
+    assert!(h.get_by_label("Find similar").accesskit_node().is_disabled());
+}
+
+#[test]
+fn open_calls_the_launcher_with_the_full_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    let launcher = seed_with_camera(&mut h, &dir);
+    select_and_wait_for_detail(&mut h, "bild1.jpg");
+    assert!(h.query_by_label("Folder not reachable").is_none());
+    h.get_by_role_and_label(Role::Button, "Open").click();
+    step_until(&mut h, "the launcher call", |_| !launcher.calls().is_empty());
+    assert_eq!(launcher.calls(), [("open", dir.join("bild1.jpg"))]);
+    // The details column offers to reveal the file as well.
+    let reveal = if cfg!(target_os = "windows") {
+        "Show in Explorer"
+    } else if cfg!(target_os = "macos") {
+        "Show in Finder"
+    } else {
+        "Show in file manager"
+    };
+    h.get_by_role_and_label(Role::Button, reveal).click();
+    step_until(&mut h, "the reveal call", |_| launcher.calls().len() == 2);
+    assert_eq!(launcher.calls()[1], ("reveal", dir.join("bild1.jpg")));
+}
+
+#[test]
+fn open_is_disabled_for_offline_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    let launcher = seed_with_camera(&mut h, &dir);
+    let store = h.state().store().unwrap().clone();
+    let root = store.roots().unwrap()[0].id;
+    store.set_root_status(root, RootStatus::Offline, None).unwrap();
+    h.state_mut().refresh_library();
+    step_until(&mut h, "the offline root", |h| {
+        h.state()
+            .lib
+            .root(root)
+            .is_some_and(|r| r.status == RootStatus::Offline)
+    });
+    select_and_wait_for_detail(&mut h, "bild1.jpg");
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Open")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(h.query_by_label("Folder not reachable").is_some(), "the hint is shown");
+    assert_eq!(h.query_all_by_label("bild0.jpg").count(), 1, "the hits stay visible");
+    // A double click on a hit does not launch anything either, it only says why.
+    let selected = h.state().lib.selected.unwrap();
+    h.state_mut().lib.request_open(selected);
+    h.run();
+    h.run();
+    assert!(launcher.calls().is_empty());
+    assert_eq!(
+        h.state().lib.status.as_ref().map(|s| s.text.as_str()),
+        Some("Folder not reachable")
+    );
+}
+
+#[test]
+fn double_click_opens_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    let launcher = seed_with_camera(&mut h, &dir);
+    let id = h
+        .state()
+        .lib
+        .results
+        .hits
+        .iter()
+        .find(|x| x.name == "bild2.jpg")
+        .unwrap()
+        .id;
+    h.state_mut().lib.request_open(id);
+    step_until(&mut h, "the launcher call", |_| !launcher.calls().is_empty());
+    assert_eq!(launcher.calls(), [("open", dir.join("bild2.jpg"))]);
+}
+
+#[test]
+fn launcher_errors_come_back_as_a_message() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    h.state_mut()
+        .set_launcher(Arc::new(RecordingLauncher::failing("no program")));
+    select_and_wait_for_detail(&mut h, "bild1.jpg");
+    h.get_by_role_and_label(Role::Button, "Open").click();
+    step_until(&mut h, "the message", |h| h.state().lib.status.is_some());
+    assert_eq!(h.state().lib.status.as_ref().unwrap().text, "Action failed: no program");
+}
+
+// ---- settings ---------------------------------------------------------------------------------------------------
+
+fn harness_in(base: &Path, language: &str) -> Harness<'static, App> {
+    let cfg = Config {
+        language: Some(language.into()),
+        scan_on_start: false,
+        ..Config::default()
+    };
+    let app = App::for_test(Dirs::in_dir(base), cfg);
+    Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_context_setup(egui_extras::install_image_loaders)
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app)
+}
+
+/// Opens a page of the settings: the entry of the list is the lowest button of that name (a view switcher of the
+/// same name sits in the bar above it).
+fn settings_page(h: &mut Harness<'static, App>, label: &str) {
+    h.get_all_by_role_and_label(Role::Button, label)
+        .max_by(|a, b| {
+            let y = |n: &egui_kittest::Node| n.accesskit_node().bounding_box().map_or(0.0, |r| r.y0);
+            y(a).total_cmp(&y(b))
+        })
+        .unwrap_or_else(|| panic!("no settings page {label}"))
+        .click();
+    h.run();
+}
+
+/// Waits until the saved config satisfies `check`.
+fn saved_config(h: &mut Harness<'static, App>, base: &Path, check: impl Fn(&Config) -> bool) {
+    let file = Dirs::in_dir(base).config_file;
+    step_until(h, "the saved config", |_| Config::load(&file).is_ok_and(|c| check(&c)));
+}
+
+#[test]
+fn language_switch_applies_immediately() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness_in(tmp.path(), "de");
+    step_until(&mut h, "the library", |h| {
+        h.query_by_label("Spaces und Filter").is_some()
+    });
+    h.get_by_label("Einstellungen").click();
+    h.run();
+    h.get_all_by_role(Role::ComboBox)
+        .find(|n| n.value().as_deref() == Some("Deutsch"))
+        .expect("the language box")
+        .click();
+    h.run();
+    h.get_by_label("English").click();
+    h.run();
+    assert!(h.query_by_label(LEFT).is_some(), "the left column is English at once");
+    assert!(h.query_by_label("Spaces und Filter").is_none());
+    saved_config(&mut h, tmp.path(), |c| c.language.as_deref() == Some("en"));
+}
+
+#[test]
+fn theme_switch_applies_immediately() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    h.get_by_label("Settings").click();
+    h.run();
+    h.get_by_label("Light").click();
+    h.run();
+    assert!(!h.ctx.global_style().visuals.dark_mode);
+    h.get_by_label("Dark").click();
+    h.run();
+    assert!(h.ctx.global_style().visuals.dark_mode);
+    saved_config(&mut h, tmp.path(), |c| {
+        c.theme == deepdive_core::config::ThemeChoice::Dark
+    });
+}
+
+#[test]
+fn settings_pages_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    h.get_by_label("Settings").click();
+    h.run();
+    // the General page is the first one
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, "Language").is_some(),
+        "the language box on the General page"
+    );
+    assert!(h.query_by_label("SQLite file").is_none(), "no storage content yet");
+    settings_page(&mut h, "Storage");
+    assert!(h.query_by_label("SQLite file").is_some(), "the storage page");
+    assert!(
+        !h.query_by_role_and_label(Role::ComboBox, "Language").is_some(),
+        "the language box is gone"
+    );
+}
+
+#[test]
+fn settings_page_survives_view_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    h.get_by_label("Settings").click();
+    h.run();
+    settings_page(&mut h, "Map");
+    assert!(h.query_by_label("Load map tiles from the internet").is_some());
+    h.get_by_label("Grid").click();
+    h.run();
+    h.get_by_label("Settings").click();
+    h.run();
+    assert!(
+        h.query_by_label("Load map tiles from the internet").is_some(),
+        "still the Map page"
+    );
+}
+
+/// A folder dialog that stays open until the test lets it answer.
+struct GatedPicker {
+    open: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    folder: PathBuf,
+}
+
+impl deepdive::picker::FolderPicker for GatedPicker {
+    fn pick_folder(&self) -> Option<PathBuf> {
+        let _ = self.open.lock().unwrap().recv();
+        Some(self.folder.clone())
+    }
+
+    fn pick_file(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[test]
+fn running_settings_work_continues_across_page_switches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    let (release, gate) = std::sync::mpsc::channel();
+    h.state_mut().set_folder_picker(Arc::new(GatedPicker {
+        open: std::sync::Mutex::new(gate),
+        folder: other.clone(),
+    }));
+    h.get_by_label("Settings").click();
+    h.run();
+    settings_page(&mut h, "Storage");
+    h.get_by_label("SQLite file").click();
+    h.run();
+    h.get_by_label("Browse …").click();
+    h.run();
+    // the dialog is open: leave the page and come back
+    settings_page(&mut h, "General");
+    assert!(h.query_by_label("SQLite file").is_none());
+    wait_ms(&mut h, 100);
+    settings_page(&mut h, "Storage");
+    release.send(()).unwrap();
+    let shown = other.join("deepdive.sqlite").display().to_string();
+    step_until(&mut h, "the picked folder", |h| {
+        h.get_all_by_role(Role::TextInput)
+            .any(|n| n.value().as_deref() == Some(shown.as_str()))
+    });
+}
+
+#[test]
+fn settings_fit_a_narrower_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut h = harness_picking(tmp.path(), &other);
+    h.set_size(eframe::egui::vec2(1100.0, 900.0));
+    h.get_by_label("Settings").click();
+    h.run();
+    // the details column (340 px) and the collapsed margins stay to the right of the page
+    let page_right = 1100.0 - 340.0;
+    let right_edge = |n: &egui_kittest::Node| n.accesskit_node().bounding_box().map_or(f64::MAX, |r| r.x1);
+    settings_page(&mut h, "Map");
+    eprintln!("DBG {:?} {:?}", h.query_by_label("Load map tiles from the internet").is_some(), h.query_by_label("General").map(|n| n.accesskit_node().bounding_box()));
+    let url = right_edge(&h.get_by_role_and_label(Role::TextInput, "Tile URL"));
+    assert!(url <= page_right, "tile URL field reaches {url}");
+    settings_page(&mut h, "Storage");
+    h.get_by_label("SQLite file").click();
+    h.run();
+    let browse = right_edge(&h.get_by_label("Browse …"));
+    assert!(browse <= page_right, "Browse button reaches {browse}");
+    h.get_by_label("Browse …").click();
+    let shown = other.join("deepdive.sqlite").display().to_string();
+    step_until(&mut h, "the picked folder", |h| {
+        h.get_all_by_role(Role::TextInput)
+            .any(|n| n.value().as_deref() == Some(shown.as_str()))
+    });
+}
+
+#[test]
+fn map_setting_is_off_by_default_and_saves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    h.get_by_label("Settings").click();
+    h.run();
+    h.set_size(eframe::egui::vec2(1440.0, 2000.0));
+    h.run();
+    assert!(
+        !Config::load(&Dirs::in_dir(tmp.path()).config_file).is_ok_and(|c| c.map_enabled),
+        "off by default"
+    );
+    settings_page(&mut h, "Map");
+    h.get_by_label("Load map tiles from the internet").click();
+    h.run();
+    saved_config(&mut h, tmp.path(), |c| c.map_enabled);
+    settings_page(&mut h, "General");
+    h.get_by_label("Check for updates at startup").click();
+    h.run();
+    saved_config(&mut h, tmp.path(), |c| !c.check_updates);
+}
+
+#[test]
+fn move_index_to_another_sqlite_file_and_keep_the_old_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut h = harness_picking(tmp.path(), &other);
+    let dir = sample_dir(tmp.path());
+    seed(&mut h, &dir);
+    h.get_by_label("Settings").click();
+    h.run();
+    // tall enough that the whole settings page is visible
+    h.set_size(eframe::egui::vec2(1440.0, 2000.0));
+    settings_page(&mut h, "Storage");
+    h.get_by_label("SQLite file").click();
+    h.run();
+    h.get_by_label("Browse …").click();
+    let target = other.join("deepdive.sqlite");
+    let shown = target.display().to_string();
+    step_until(&mut h, "the picked folder", |h| {
+        h.get_all_by_role(Role::TextInput)
+            .any(|n| n.value().as_deref() == Some(shown.as_str()))
+    });
+    h.get_by_label("Move the index there").click();
+    step_until(&mut h, "the question", |h| h.query_by_label("Move").is_some());
+    h.get_by_label("Move").click();
+    step_until(&mut h, "the end of the copy", |h| h.query_by_label("Keep").is_some());
+    h.get_by_label("Keep").click();
+    h.run();
+    assert!(h.query_by_label("Keep").is_none());
+    let store = h.state().store().unwrap().clone();
+    assert_eq!(
+        store.list_spaces().unwrap()[0].name,
+        "Familie",
+        "the new store has the data"
+    );
+    assert!(
+        Dirs::in_dir(tmp.path()).data_dir.join("deepdive.sqlite").exists(),
+        "the old store stays"
+    );
+    saved_config(&mut h, tmp.path(), |c| {
+        c.sqlite_path.as_deref() == Some(target.as_path())
+    });
+    // the library still works on the new store
+    h.get_by_label("Grid").click();
+    step_until(&mut h, "the hits", |h| h.query_by_label("Hits: 3").is_some());
+}
+
+// ---- info dialog and fixed texts ----------------------------------------------------------------------------
+
+#[test]
+fn info_dialog_shows_version_and_donation_links() {
+    use deepdive::actions::RecordingUrlOpener;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    let opener = Arc::new(RecordingUrlOpener::default());
+    h.state_mut().set_url_opener(opener.clone());
+    h.get_by_role_and_label(Role::Button, "i").click();
+    h.run();
+    h.get_by_label(&format!("Version {}", env!("CARGO_PKG_VERSION")));
+    h.get_by_role_and_label(Role::Button, "PayPal");
+    // Nothing is opened before a click.
+    assert!(opener.urls().is_empty());
+    h.get_by_role_and_label(Role::Button, "Ko-fi").click();
+    step_until(&mut h, "the opener call", |_| !opener.urls().is_empty());
+    assert_eq!(opener.urls(), ["https://ko-fi.com/A0A05OS1A"]);
+    h.get_by_role_and_label(Role::Button, "PayPal").click();
+    step_until(&mut h, "the second call", |_| opener.urls().len() == 2);
+    assert_eq!(opener.urls()[1], "https://paypal.me/lizo");
+}
+
+/// Texts shown to the user come from the catalogs; a literal with a space and a lower-case letter in a widget
+/// call is almost certainly prose. Proper names are allowed.
+#[test]
+fn no_hardcoded_ui_text() {
+    const CALLS: [&str; 8] = [
+        "label(",
+        "button(",
+        "RichText::new(",
+        "heading(",
+        "small_button(",
+        "hyperlink_to(",
+        "on_hover_text(",
+        "selectable_label(",
+    ];
+    const ALLOWED: [&str; 5] = ["deepdive", "PostgreSQL", "SQLite", "Ko-fi", "PayPal"];
+    let mut files = Vec::new();
+    rs_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui"), &mut files);
+    let mut found = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        // Unit tests inside the file are not user interface.
+        let code = text.split("#[cfg(test)]").next().unwrap();
+        for call in CALLS {
+            for (at, _) in code.match_indices(call) {
+                let rest = &code[at + call.len()..];
+                // Only a literal directly as (first) argument: `label("..")` or `label(format!(..` is not matched.
+                let Some(rest) = rest.trim_start().strip_prefix('"') else {
+                    continue;
+                };
+                let Some(end) = rest.find('"') else { continue };
+                let literal = &rest[..end];
+                let mut stripped = literal.to_string();
+                for name in ALLOWED {
+                    stripped = stripped.replace(name, "");
+                }
+                if stripped.contains(' ') && stripped.chars().any(char::is_lowercase) {
+                    found.push(format!("{}: {call}\"{literal}\"", file.display()));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "hard-coded UI text:\n{}", found.join("\n"));
+}
+
+/// The text of a startup thread that ended unexpectedly comes from the catalog.
+#[test]
+fn startup_failure_text_is_translated() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app.rs")).unwrap();
+    assert!(!src.contains("ended unexpectedly"));
+}
+
+// ---- map -----------------------------------------------------------------------------------------------------
+
+use deepdive::form::GpsMode;
+use deepdive::map::Fetch;
+use eframe::egui::{Event, Modifiers, PointerButton, pos2};
+use walkers::{MercatorProjection, Projection, lat_lon};
+
+/// Counts every request instead of reaching the internet.
+#[derive(Default)]
+struct CountingFetch(std::sync::atomic::AtomicUsize);
+
+impl Fetch for CountingFetch {
+    fn get(&self, _url: &str, _user_agent: &str) -> Result<Vec<u8>, String> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err("offline".into())
+    }
+}
+
+/// `bild0.jpg` and `bild1.jpg` are two files close to each other in Berlin (Canon, Sony), `bild2.jpg` is in Munich
+/// (Canon).
+fn seed_gps(h: &mut Harness<'static, App>, dir: &Path) {
+    seed(h, dir);
+    let spots = [
+        ("bild0.jpg", 52.52, 13.405, "Canon"),
+        ("bild1.jpg", 52.5205, 13.406, "Sony"),
+        ("bild2.jpg", 48.137, 11.575, "Canon"),
+    ];
+    let store = h.state().store().unwrap().clone();
+    for (name, lat, lon, make) in spots {
+        let id = h.state().lib.results.hits.iter().find(|x| x.name == name).unwrap().id;
+        let extracted = Extracted {
+            meta: MediaMeta {
+                make: Some(make.into()),
+                lat: Some(lat),
+                lon: Some(lon),
+                ..MediaMeta::default()
+            },
+            ..Extracted::default()
+        };
+        store.save_extracted(&[(id, Ok(extracted))]).unwrap();
+    }
+}
+
+/// The map view, with the section fitted around the files and the clusters of that section shown.
+fn open_map(h: &mut Harness<'static, App>) {
+    h.get_by_label("Map").click();
+    step_until(h, "the fitted map", |h| {
+        h.state().lib.map.fitted() && h.query_by_label("Cluster: 2 files").is_some()
+    });
+    h.run();
+}
+
+#[test]
+fn map_view_shows_clusters_without_tiles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_gps(&mut h, &dir);
+    open_map(&mut h);
+
+    // two cells: the two Berlin files are one cluster, the Munich file a single point
+    assert!(h.query_by_label("Cluster: 2 files").is_some());
+    assert!(h.query_by_label("File: bild2.jpg").is_some());
+    assert_eq!(h.state().lib.map.clusters.len(), 2);
+    assert!(h.query_by_label_contains("Map tiles are off").is_some());
+    assert_eq!(
+        h.get_all_by_label("Settings").count(),
+        2,
+        "the notice has a button to the settings next to the view switcher"
+    );
+    assert!(h.state().lib.map.tiles.is_none(), "no tile source, so no network");
+    assert!(
+        h.query_by_label_contains("OpenStreetMap").is_none(),
+        "no attribution without tiles"
+    );
+}
+
+#[test]
+fn click_single_point_selects_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_gps(&mut h, &dir);
+    open_map(&mut h);
+
+    h.get_by_label("File: bild2.jpg").click();
+    step_until(&mut h, "the details", |h| h.state().lib.detail.is_some());
+    h.run();
+    assert!(h.query_by_label("bild2.jpg").is_some(), "the details show the name");
+    assert_eq!(h.state().lib.selected, h.state().lib.detail.as_ref().map(|d| d.id));
+}
+
+#[test]
+fn click_cluster_zooms_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_gps(&mut h, &dir);
+    open_map(&mut h);
+
+    let before = h.state().lib.map.memory.zoom();
+    h.get_by_label("Cluster: 2 files").click();
+    h.run();
+    let after = h.state().lib.map.memory.zoom();
+    assert!((after - (before + 2.0)).abs() < 1e-9, "{before} -> {after}");
+    let at = h.state().lib.map.memory.detached().unwrap();
+    assert!(
+        (at.y() - 52.52).abs() < 0.01 && (at.x() - 13.405).abs() < 0.01,
+        "centred on the cluster: {at:?}"
+    );
+}
+
+#[test]
+fn shift_drag_sets_gps_filter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_gps(&mut h, &dir);
+    open_map(&mut h);
+
+    // a fixed section, so that screen positions can be computed
+    {
+        let memory = &mut h.state_mut().lib.map.memory;
+        memory.center_at(lat_lon(50.5, 12.5));
+        memory.set_zoom(6.0).unwrap();
+    }
+    h.run();
+    let rect = h.get_by_label("Map area").rect();
+    let center = MercatorProjection.project(lat_lon(50.5, 12.5), 6.0);
+    let at = |lat: f64, lon: f64| {
+        let p = MercatorProjection.project(lat_lon(lat, lon), 6.0);
+        pos2(
+            rect.center().x + (p.x() - center.x()) as f32,
+            rect.center().y + (p.y() - center.y()) as f32,
+        )
+    };
+    // a box around Berlin only
+    let (a, b) = (at(53.5, 11.0), at(51.5, 15.0));
+    let mid = pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::SHIFT,
+    };
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.step();
+    h.event(Event::PointerMoved(a));
+    h.step();
+    h.event(button(a, true));
+    h.step();
+    h.event(Event::PointerMoved(mid));
+    h.step();
+    h.event(Event::PointerMoved(b));
+    h.step();
+    h.event(button(b, false));
+    h.step();
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.step();
+
+    assert_eq!(h.state().lib.form.gps_mode, GpsMode::BBox);
+    let memory = &h.state().lib.map.memory;
+    let at = memory.detached().unwrap();
+    assert!(
+        memory.zoom() == 6.0 && (at.y() - 50.5).abs() < 1e-9 && (at.x() - 12.5).abs() < 1e-9,
+        "the section did not move while selecting: {at:?}"
+    );
+    step_until(&mut h, "the two Berlin files", |h| {
+        h.query_by_label("Hits: 2").is_some()
+    });
+    // the map follows the new search: the Munich file is gone
+    step_until(&mut h, "the map without Munich", |h| {
+        h.query_by_label("File: bild2.jpg").is_none()
+    });
+    // and the area can be taken off again
+    h.get_by_label("Clear area").click();
+    step_until(&mut h, "all three files", |h| h.query_by_label("Hits: 3").is_some());
+    assert_eq!(h.state().lib.form.gps_mode, GpsMode::Any);
+}
+
+#[test]
+fn map_honours_search_filters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_gps(&mut h, &dir);
+    open_map(&mut h);
+
+    h.state_mut().lib.form.make = Some("Canon".into());
+    wait_ms(&mut h, 600);
+    // Canon: one Berlin file and the Munich file, so no cluster any more
+    step_until(&mut h, "fewer points", |h| {
+        h.query_by_label("Cluster: 2 files").is_none()
+    });
+    step_until(&mut h, "both points", |h| {
+        h.query_by_label("File: bild0.jpg").is_some() && h.query_by_label("File: bild2.jpg").is_some()
+    });
+    assert!(h.query_by_label("File: bild1.jpg").is_none());
+}
+
+#[test]
+fn map_tiles_follow_the_settings_and_only_exist_when_on() {
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let fetch = Arc::new(CountingFetch::default());
+    let cfg = Config {
+        language: Some("en".into()),
+        scan_on_start: false,
+        ..Config::default()
+    };
+    let mut app = App::for_test(Dirs::in_dir(tmp.path()), cfg);
+    app.set_tile_fetch(fetch.clone());
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_context_setup(egui_extras::install_image_loaders)
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app);
+    ready(&mut h);
+
+    // off: the map view never asks for tiles
+    h.get_by_label("Map").click();
+    wait_ms(&mut h, 300);
+    assert!(h.state().lib.map.tiles.is_none());
+    assert_eq!(fetch.0.load(Ordering::SeqCst), 0);
+
+    // on in the settings: a tile source with its attribution
+    h.get_by_label("Grid").click();
+    h.run();
+    h.get_by_label("Settings").click();
+    h.run();
+    settings_page(&mut h, "Map");
+    h.get_by_role_and_label(Role::CheckBox, "Load map tiles from the internet")
+        .click();
+    h.run();
+    // the view switcher is the highest "Map" button (the settings list has one too)
+    h.get_all_by_role_and_label(Role::Button, "Map")
+        .min_by(|a, b| {
+            let y = |n: &egui_kittest::Node| n.accesskit_node().bounding_box().map_or(0.0, |r| r.y0);
+            y(a).total_cmp(&y(b))
+        })
+        .unwrap()
+        .click();
+    h.run();
+    assert!(h.state().lib.map.tiles.is_some());
+    assert!(h.query_by_label_contains("OpenStreetMap contributors").is_some());
+    assert!(h.query_by_label_contains("Map tiles are off").is_none());
+    step_until(&mut h, "a tile request", |_| fetch.0.load(Ordering::SeqCst) > 0);
+
+    // off again: the tile source is dropped
+    h.get_by_label("Settings").click();
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, "Load map tiles from the internet")
+        .click();
+    h.run();
+    assert!(h.state().lib.map.tiles.is_none());
+}
+
+#[test]
+fn small_marker_on_a_big_cluster_still_gets_the_click() {
+    use deepdive_core::query::MapCluster;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_gps(&mut h, &dir);
+    open_map(&mut h);
+    wait_ms(&mut h, 400);
+
+    // the store answers biggest first: a big cluster, and a single dot a few pixels beside its centre
+    let id = h
+        .state()
+        .lib
+        .results
+        .hits
+        .iter()
+        .find(|x| x.name == "bild2.jpg")
+        .unwrap()
+        .id;
+    let (zoom, center) = {
+        let m = &h.state().lib.map.memory;
+        (m.zoom(), m.detached().unwrap())
+    };
+    let p = MercatorProjection.project(center, zoom);
+    let beside = MercatorProjection.unproject(walkers::Position::new(p.x() + 6.0, p.y()), zoom);
+    h.state_mut().lib.map.clusters = vec![
+        MapCluster {
+            lat: center.y(),
+            lon: center.x(),
+            count: 50,
+            file_id: None,
+        },
+        MapCluster {
+            lat: beside.y(),
+            lon: beside.x(),
+            count: 1,
+            file_id: Some(id),
+        },
+    ];
+    h.run();
+    h.get_by_label("File: bild2.jpg").click();
+    h.run();
+    assert_eq!(h.state().lib.selected, Some(id), "the dot is on top of the cluster");
+}
+
+// ---- demo mode --------------------------------------------------------------------------------------------------
+
+fn demo_harness(base: &Path, files: usize) -> Harness<'static, App> {
+    let app = App::for_demo(
+        Dirs::in_dir(base),
+        deepdive_core::i18n::Lang::En,
+        files,
+        Arc::new(|| {}),
+    );
+    Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_context_setup(egui_extras::install_image_loaders)
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app)
+}
+
+/// Every file and folder below `dir`.
+fn everything_below(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(everything_below(&path));
+        }
+        found.push(path);
+    }
+    found
+}
+
+#[test]
+fn demo_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = demo_harness(tmp.path(), 300);
+    ready(&mut h);
+    assert!(h.state().is_demo());
+    wait_ms(&mut h, 400);
+    // search, a setting, the map view and the settings view: all in memory only
+    h.state_mut().lib.form.text = "IMG".into();
+    wait_ms(&mut h, 400);
+    h.get_by_label("Map").click();
+    h.run();
+    h.get_all_by_label("Settings").next().unwrap().click();
+    h.run();
+    h.get_by_label("Dark").click();
+    h.run();
+    assert!(h.ctx.global_style().visuals.dark_mode, "the setting took effect");
+    wait_ms(&mut h, 400);
+    h.state_mut().shutdown();
+    assert_eq!(
+        everything_below(tmp.path()),
+        Vec::<PathBuf>::new(),
+        "demo mode wrote files"
+    );
+    assert!(!h.state().index.is_running(), "no indexing in demo mode");
+    assert!(h.state().index.status().is_none(), "no indexer in demo mode");
+    assert!(
+        h.state().lib.index_requests.is_empty(),
+        "no index requests in demo mode"
+    );
+}
+
+#[test]
+fn demo_title_and_disabled_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = demo_harness(tmp.path(), 300);
+    ready(&mut h);
+    assert!(h.query_by_label("Demo").is_some(), "the demo marker is shown");
+    assert!(h.query_by_label("Index now").is_none(), "no indexing in demo mode");
+    step_until(&mut h, "hits", |h| !h.state().lib.results.hits.is_empty());
+    let name = h.state().lib.results.hits[0].name.clone();
+    select_and_wait_for_detail(&mut h, &name);
+    for label in ["Open", "Show in Explorer", "Show in Finder", "Show in file manager"] {
+        if let Some(button) = h.query_by_role_and_label(Role::Button, label) {
+            assert!(button.accesskit_node().is_disabled(), "{label} must be disabled");
+        }
+    }
+    assert!(h.query_by_role_and_label(Role::Button, "Open").is_some());
+    assert!(h.query_by_label("Demo data").is_some(), "the hint says why");
+    h.get_by_label("Settings").click();
+    h.run();
+    h.set_size(eframe::egui::vec2(1440.0, 2400.0));
+    h.run();
+    settings_page(&mut h, "Storage");
+    assert!(h.query_by_label("Not available in demo mode").is_some());
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Test connection")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+/// `cargo test -p deepdive --release --test ui -- --ignored --nocapture demo_100k_timing`
+#[test]
+#[ignore = "timing with 100 000 demo files; run by hand in release mode"]
+fn demo_100k_timing() {
+    use eframe::egui;
+    let tmp = tempfile::tempdir().unwrap();
+    let built = Instant::now();
+    let mut h = demo_harness(tmp.path(), 100_000);
+    step_until(&mut h, "the demo library", |h| h.query_by_label(LEFT).is_some());
+    println!("build + first frame: {:.1?}", built.elapsed());
+    step_until(&mut h, "hits", |h| !h.state().lib.results.hits.is_empty());
+    // typing: the time from the new text to the new result page
+    for text in ["I", "IM", "Canon", "beach"] {
+        h.state_mut().lib.form.text = text.into();
+        let start = Instant::now();
+        let before = h.state().lib.results.gen_no;
+        let mut worst = Duration::ZERO;
+        step_until(&mut h, "the search", |h| h.state().lib.results.gen_no != before);
+        wait_ms(&mut h, 300);
+        for _ in 0..5 {
+            let t = Instant::now();
+            h.step();
+            worst = worst.max(t.elapsed());
+        }
+        println!(
+            "search {text:?}: {:.0?} until results ({} hits), worst frame after {:.1?}",
+            start.elapsed(),
+            h.state().lib.results.total,
+            worst
+        );
+    }
+    h.state_mut().lib.form.text.clear();
+    wait_ms(&mut h, 800);
+    // scrolling the grid
+    h.event(egui::Event::PointerMoved(egui::pos2(700.0, 450.0)));
+    let mut worst = Duration::ZERO;
+    let mut sum = Duration::ZERO;
+    for _ in 0..120 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let t = Instant::now();
+        h.step();
+        let d = t.elapsed();
+        worst = worst.max(d);
+        sum += d;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    println!(
+        "scrolling: mean frame {:.1?}, worst {:.1?} over 120 frames",
+        sum / 120,
+        worst
+    );
+}
+
+#[test]
+fn demo_makes_no_network_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = demo_harness(tmp.path(), 300);
+    let fetch = Arc::new(CountingFetch::default());
+    h.state_mut().set_tile_fetch(fetch.clone());
+    ready(&mut h);
+    // the map setting is locked; clicking it changes nothing
+    h.get_all_by_label("Settings").next().unwrap().click();
+    h.run();
+    h.set_size(eframe::egui::vec2(1440.0, 2400.0));
+    h.run();
+    settings_page(&mut h, "Map");
+    h.get_by_label("Load map tiles from the internet").click();
+    h.run();
+    h.get_all_by_label("Map").next().unwrap().click();
+    wait_ms(&mut h, 600);
+    assert_eq!(
+        fetch.0.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "demo mode fetched a tile"
+    );
+    assert!(h.state().lib.map.tiles.is_none());
+}
+
+#[test]
+fn scene_setup_selects_a_rich_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = demo_harness(tmp.path(), 300);
+    ready(&mut h);
+    step_until(&mut h, "hits", |h| !h.state().lib.results.hits.is_empty());
+    let scene = deepdive::screenshots::scenes()
+        .into_iter()
+        .find(|s| s.name == "details")
+        .expect("a details scene");
+    (scene.setup)(h.state_mut());
+    assert!(h.state().lib.selected.is_some(), "a file is selected");
+    step_until(&mut h, "the details", |h| h.state().lib.detail.is_some());
+    let tags = h.state().lib.detail.as_ref().unwrap().tags.len();
+    assert!(tags >= 20, "only {tags} raw fields");
+    h.run();
+    // the raw fields are unfolded
+    assert!(
+        h.get_all_by_label("EXIF").next().is_some(),
+        "the raw EXIF group is shown"
+    );
+}
+
+#[test]
+fn demo_settings_do_not_search_the_machine_for_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = demo_harness(tmp.path(), 100);
+    ready(&mut h);
+    h.get_all_by_label("Settings").next().unwrap().click();
+    h.run();
+    settings_page(&mut h, "Tools");
+    wait_ms(&mut h, 600);
+    // a screenshot must not show paths of the machine it is taken on
+    assert!(h.query_by_label_contains("Found:").is_none());
+}
+
+// ---- updates ----------------------------------------------------------------------------------------------------
+
+/// GitHub and the download, answered from memory; counts what was asked.
+struct FakeGithub {
+    release: String,
+    download: Vec<u8>,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl deepdive::update::Http for FakeGithub {
+    fn get(&self, url: &str, _limit: u64) -> anyhow::Result<Vec<u8>> {
+        self.asked.lock().unwrap().push(url.to_string());
+        if url == deepdive::update::LATEST {
+            Ok(self.release.clone().into_bytes())
+        } else if url == "https://example.org/download" {
+            Ok(self.download.clone())
+        } else {
+            anyhow::bail!("no route for {url}")
+        }
+    }
+}
+
+impl FakeGithub {
+    fn downloads(&self) -> usize {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|u| u.contains("example.org"))
+            .count()
+    }
+}
+
+/// A fake release 99.0.0 for this platform whose archive holds `program`; `digest` is what GitHub "reports".
+fn fake_github(program: &[u8], good_digest: bool) -> Arc<FakeGithub> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let platform = deepdive::update::PLATFORM.expect("a supported platform");
+    let (name, bytes) = if platform.starts_with("windows") {
+        let name = format!("deepdive-v99.0.0-{platform}.zip");
+        let mut zipped = Vec::new();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut zipped));
+        zip.start_file(
+            format!("deepdive-v99.0.0-{platform}/deepdive.exe"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(program).unwrap();
+        zip.finish().unwrap();
+        (name, zipped)
+    } else {
+        let name = format!("deepdive-v99.0.0-{platform}.tar.gz");
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(program.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, format!("deepdive-v99.0.0-{platform}/deepdive"), program)
+            .unwrap();
+        (name, tar.into_inner().unwrap().finish().unwrap())
+    };
+    let hex: String = Sha256::digest(if good_digest { &bytes[..] } else { b"other" })
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let release = format!(
+        r#"{{"tag_name":"v99.0.0","body":"**Faster** search and a map.","assets":[{{"name":"{name}","browser_download_url":"https://example.org/download","digest":"sha256:{hex}"}}]}}"#
+    );
+    Arc::new(FakeGithub {
+        release,
+        download: bytes,
+        asked: Default::default(),
+    })
+}
+
+fn updater_for(github: &Arc<FakeGithub>, dir: &Path, target: &Path) -> deepdive::update::Updater {
+    let target = target.to_path_buf();
+    let installer = deepdive::update::Installer {
+        http: github.clone(),
+        limit: deepdive::update::MAX_DOWNLOAD,
+        staged: Some(dir.join("deepdive.update")),
+        replace: Arc::new(move |staged| {
+            std::fs::copy(staged, &target)?;
+            Ok(())
+        }),
+    };
+    deepdive::update::Updater::with(github.clone(), installer, Arc::new(|| {}))
+}
+
+#[test]
+fn update_button_opens_dialog_and_install_needs_click() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("program");
+    std::fs::write(&target, b"old").unwrap();
+    let github = fake_github(b"new program", true);
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    assert!(
+        h.query_by_label_contains("available").is_none(),
+        "no button before the check"
+    );
+    h.state_mut().set_updater(updater_for(&github, tmp.path(), &target));
+    assert!(h.state_mut().start_update_check());
+    step_until(&mut h, "the update button", |h| {
+        h.query_by_label("Version 99.0.0 available").is_some()
+    });
+    assert!(
+        h.query_by_label("Update").is_none(),
+        "the dialog is closed until the button is clicked"
+    );
+    h.get_by_label("Version 99.0.0 available").click();
+    h.run();
+    assert!(h.query_by_label("Update").is_some(), "the dialog is open");
+    assert!(
+        h.query_by_label_contains("Faster search and a map.").is_some(),
+        "release notes are shown as text"
+    );
+    // "Later" closes the dialog but keeps the button; nothing was downloaded
+    h.get_by_label("Later").click();
+    h.run();
+    assert!(h.query_by_label("Update").is_none());
+    assert!(h.query_by_label("Version 99.0.0 available").is_some());
+    h.get_by_label("Version 99.0.0 available").click();
+    h.run();
+    wait_ms(&mut h, 200);
+    assert_eq!(
+        github.downloads(),
+        0,
+        "nothing is downloaded without the click on install"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert!(!h.state().restart_pending());
+    h.get_by_label("Install and restart").click();
+    step_until(&mut h, "the restart", |h| h.state().restart_pending());
+    assert_eq!(github.downloads(), 1);
+    assert_eq!(std::fs::read(&target).unwrap(), b"new program");
+}
+
+#[test]
+fn failed_install_is_shown_and_the_app_keeps_running() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("program");
+    std::fs::write(&target, b"old").unwrap();
+    let github = fake_github(b"evil program", false);
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    h.state_mut().set_updater(updater_for(&github, tmp.path(), &target));
+    assert!(h.state_mut().start_update_check());
+    step_until(&mut h, "the update button", |h| {
+        h.query_by_label("Version 99.0.0 available").is_some()
+    });
+    h.get_by_label("Version 99.0.0 available").click();
+    h.run();
+    h.get_by_label("Install and restart").click();
+    step_until(&mut h, "the error", |h| {
+        h.query_by_label_contains("could not be installed").is_some()
+    });
+    assert!(h.query_by_label_contains("checksum").is_some(), "the reason is shown");
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert!(!h.state().restart_pending(), "the app keeps running");
+    assert!(
+        h.query_by_label("Install and restart").is_some(),
+        "another try is possible"
+    );
+}
+
+#[test]
+fn no_update_check_when_disabled_or_in_demo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("program");
+    let github = fake_github(b"x", true);
+    let cfg = Config {
+        language: Some("en".into()),
+        scan_on_start: false,
+        check_updates: false,
+        ..Config::default()
+    };
+    let mut app = App::for_test(Dirs::in_dir(tmp.path()), cfg);
+    app.set_updater(updater_for(&github, tmp.path(), &target));
+    assert!(!app.start_update_check());
+    let mut demo = App::for_demo(
+        Dirs::in_dir(tmp.path()),
+        deepdive_core::i18n::Lang::En,
+        10,
+        Arc::new(|| {}),
+    );
+    demo.set_updater(updater_for(&github, tmp.path(), &target));
+    assert!(!demo.start_update_check());
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(github.asked.lock().unwrap().is_empty(), "no request was made");
+}
+
+#[test]
+fn restart_uses_the_path_taken_at_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let h = harness(tmp.path());
+    assert_eq!(h.state().exe_path(), std::env::current_exe().ok().as_deref());
+}
+
+// ---- interface polish (plan 3 leftovers) --------------------------------------------------------------------------
+
+/// A harness whose context gets `fonts` installed (the test harness panics on a glyph no font has).
+fn harness_with_fonts(base: &Path, language: &str, fonts: fn(&eframe::egui::Context)) -> Harness<'static, App> {
+    let cfg = Config {
+        language: Some(language.into()),
+        scan_on_start: false,
+        ..Config::default()
+    };
+    let app = App::for_test(Dirs::in_dir(base), cfg);
+    Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_context_setup(move |ctx| {
+            egui_extras::install_image_loaders(ctx);
+            fonts(ctx);
+        })
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app)
+}
+
+#[test]
+fn icons_have_accessible_labels() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed_with_camera(&mut h, &dir);
+    // the gear is painted, but screen readers and tests find it by the catalog's name
+    let gear = h.get_by_label("Settings");
+    assert_eq!(gear.accesskit_node().role(), Role::Button, "the gear is a button");
+    select_and_wait_for_detail(&mut h, "bild1.jpg");
+    // "Find similar" has a painted arrow instead of a glyph and an ellipsis in the text
+    let similar = h.get_by_label("Find similar");
+    assert!(!similar.accesskit_node().is_disabled());
+    assert!(h.query_by_label("Find similar …").is_none());
+    assert!(
+        h.query_by_label_contains("▾").is_none(),
+        "the arrow is painted, not a glyph in the text"
+    );
+    h.get_by_label("Find similar").click();
+    h.run();
+    assert!(h.query_by_label("Same camera").is_some(), "the menu still opens");
+}
+
+#[test]
+fn cjk_in_sidebar_triggers_font_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_with_fonts(tmp.path(), "en", deepdive::fonts::install_ui_cjk);
+    h.state_mut().set_folder_picker(Arc::new(FixedPicker::folder(&dir)));
+    ready(&mut h);
+    wait_ms(&mut h, 100);
+    assert_eq!(h.state().cjk_loads(), 0, "plain text needs no system font");
+    // a space with a Japanese name, no hit with CJK in it
+    let store = h.state().store().unwrap().clone();
+    store.create_space("設定").unwrap();
+    h.state_mut().refresh_library();
+    step_until(&mut h, "the system font load", |h| h.state().cjk_loads() == 1);
+    wait_ms(&mut h, 200);
+    store.create_space("検索").unwrap();
+    h.state_mut().refresh_library();
+    wait_ms(&mut h, 200);
+    assert_eq!(h.state().cjk_loads(), 1, "loaded once, not once per CJK text");
+}
+
+#[test]
+fn french_thousands_render_without_panic() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_in(tmp.path(), "fr");
+    step_until(&mut h, "the library", |h| h.state().store().is_some());
+    h.run();
+    seed_many(&mut h, &dir, 12_345);
+    step_until(&mut h, "12 345 hits", |h| h.state().lib.results.total == 12_345);
+    h.run();
+    assert!(
+        h.query_all_by_label_contains("12\u{202f}345").count() > 0,
+        "the hit count is shown with the narrow no-break space"
+    );
+}
+
+#[test]
+fn settings_text_fields_save_while_still_focused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    h.get_by_label("Settings").click();
+    h.run();
+    settings_page(&mut h, "Indexing");
+    type_into(&mut h, "Image extensions", ", zzz");
+    // typing only: the field keeps focus, nothing is written before the quiet time
+    let file = Dirs::in_dir(tmp.path()).config_file;
+    assert!(
+        !Config::load(&file).is_ok_and(|c| c.image_exts.last().is_some_and(|e| e == "zzz")),
+        "not saved on every keystroke"
+    );
+    wait_ms(&mut h, 700);
+    saved_config(&mut h, tmp.path(), |c| c.image_exts.last().is_some_and(|e| e == "zzz"));
+}
+
+#[test]
+fn settings_offer_to_delete_the_old_store_later() {
+    use deepdive_core::config::OldStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let old = tmp.path().join("old.sqlite");
+    drop(deepdive_core::store::SqliteStore::open(&old).unwrap()); // a real (empty) index file
+    let cfg = Config {
+        language: Some("en".into()),
+        scan_on_start: false,
+        old_store: Some(OldStore::Sqlite(old.clone())),
+        ..Config::default()
+    };
+    let app = App::for_test(Dirs::in_dir(tmp.path()), cfg);
+    let mut h = Harness::builder()
+        .with_size([1440.0, 2000.0])
+        .with_context_setup(egui_extras::install_image_loaders)
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app);
+    ready(&mut h);
+    h.get_by_label("Settings").click();
+    h.run();
+    settings_page(&mut h, "Storage");
+    assert!(
+        h.query_by_label("Delete old storage …").is_some(),
+        "offered while the old store is known"
+    );
+    h.get_by_label("Delete old storage …").click();
+    step_until(&mut h, "the question", |h| {
+        h.query_by_label("Delete the old storage?").is_some()
+    });
+    h.get_by_label("Delete").click();
+    step_until(&mut h, "the deletion", |_| !old.exists());
+    step_until(&mut h, "the button to go", |h| {
+        h.query_by_label("Delete old storage …").is_none()
+    });
+    saved_config(&mut h, tmp.path(), |c| c.old_store.is_none());
+}
+
+#[test]
+fn clicking_a_folder_selects_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    let label = h.state().lib.roots[0].label.clone();
+    let space = h.state().lib.spaces[0].id;
+    h.state_mut().lib.open_space = Some(space);
+    h.run();
+    let folder = format!("{label} (3)");
+    step_until(&mut h, "the folder row with its count", |h| {
+        h.query_by_label(&folder).is_some()
+    });
+    h.get_by_label(&folder).click();
+    step_until(&mut h, "the folder to be selected", |h| {
+        h.state().lib.form.folder.is_some()
+    });
+    wait_ms(&mut h, 500);
+    let lib = &h.state().lib;
+    assert_eq!(lib.form.space, None, "the space is not selected any more");
+    let (under, scope) = lib.form.folder.clone().unwrap();
+    assert_eq!((under, scope.sub_path.as_str()), (Some(space), ""));
+    assert!(h.get_by_label(&folder).accesskit_node().toggled() == Some(Toggled::True));
+    assert!(h.get_by_label("Familie (3)").accesskit_node().toggled() != Some(Toggled::True));
+    assert_eq!(h.state().lib.total(), Some(3), "the hits are the folder's files");
+    // the space click selects the space again and drops the folder
+    h.get_by_label("Familie (3)").click();
+    wait_ms(&mut h, 500);
+    assert_eq!(h.state().lib.form.folder, None);
+    assert_eq!(h.state().lib.form.space, Some(space));
+    assert!(h.get_by_label(&folder).accesskit_node().toggled() != Some(Toggled::True));
+}
+
+#[test]
+fn the_same_folder_in_two_spaces_is_marked_only_under_the_clicked_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    let store = h.state().store().unwrap().clone();
+    let second = store.create_space("Zweit").unwrap();
+    store.add_folder(second, &dir).unwrap();
+    h.state_mut().refresh_library();
+    step_until(&mut h, "the second space", |h| h.state().lib.spaces.len() == 2);
+    let (first, second) = (h.state().lib.spaces[0].id, h.state().lib.spaces[1].id);
+    h.state_mut().lib.open_space = Some(first);
+    h.run();
+    h.state_mut().lib.open_space = Some(second);
+    h.run();
+    let label = h.state().lib.roots[0].label.clone();
+    let folder = format!("{label} (3)");
+    step_until(&mut h, "both folder rows", |h| {
+        h.query_all_by_label(&folder).count() == 2
+    });
+    h.query_all_by_label(&folder).next().unwrap().click();
+    wait_ms(&mut h, 300);
+    assert_eq!(h.state().lib.form.folder.as_ref().unwrap().0, Some(first));
+    let marked = h
+        .get_all_by_label(&folder)
+        .filter(|n| n.accesskit_node().toggled() == Some(Toggled::True))
+        .count();
+    assert_eq!(marked, 1, "only the row under the clicked space is marked");
+}

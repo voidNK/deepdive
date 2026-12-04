@@ -11,8 +11,29 @@ use crate::app::App;
 use crate::settings::{Edited, INTERVALS, META_WORKERS, PickFor, THUMB_WORKERS, install_hint_key, parse_tile_url};
 use deepdive_core::config::TILE_CACHE_MB;
 
-const LABEL_WIDTH: f32 = 190.0;
-pub(super) const FIELD_WIDTH: f32 = 320.0;
+const LABEL_WIDTH: f32 = 220.0;
+const MAX_FIELD_WIDTH: f32 = 420.0;
+/// Room kept next to a text field for a button ("Browse …") and the grid spacing.
+const BESIDE_FIELD: f32 = 110.0;
+
+/// The width of the page area, noted by [`show`] for the widths below.
+fn page_width_id() -> egui::Id {
+    egui::Id::NULL.with("settings-page-width")
+}
+
+fn page_width(ui: &egui::Ui) -> f32 {
+    ui.data(|d| d.get_temp::<f32>(page_width_id())).unwrap_or(900.0)
+}
+
+/// The width of a text field: at most 420 px, less when the page is narrow.
+pub(super) fn field_width(ui: &egui::Ui) -> f32 {
+    (page_width(ui) - label_width(ui) - BESIDE_FIELD).clamp(120.0, MAX_FIELD_WIDTH)
+}
+
+/// The width of the label column: at most 220 px, less when the page is narrow.
+fn label_width(ui: &egui::Ui) -> f32 {
+    (page_width(ui) * 0.35).clamp(90.0, LABEL_WIDTH)
+}
 
 /// The pages of the settings view, in the order of the list on the left.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,19 +76,21 @@ impl SettingsPage {
     }
 }
 
-const LIST_WIDTH: f32 = 130.0;
+/// The list of pages takes a sixth of the width, between these limits.
+const LIST_WIDTH: std::ops::RangeInclusive<f32> = 90.0..=160.0;
 
 /// The whole view: the list of pages on the left, the chosen page (scrollable) on the right.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     app.ensure_ui_cjk(ui.ctx());
     let cat = app.cat;
     let height = ui.available_height();
+    let list = (ui.available_width() / 6.0).clamp(*LIST_WIDTH.start(), *LIST_WIDTH.end());
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
-            egui::vec2(LIST_WIDTH, height),
+            egui::vec2(list, height),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                ui.set_width(LIST_WIDTH);
+                ui.set_width(list);
                 for page in SettingsPage::ALL {
                     if ui
                         .selectable_label(app.settings_page == page, cat.tr(page.key()))
@@ -80,12 +103,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         );
         ui.separator();
         ui.vertical(|ui| {
-            egui::ScrollArea::vertical()
+            let width = ui.available_width();
+            ui.data_mut(|d| d.insert_temp(page_width_id(), width));
+            egui::ScrollArea::both()
                 .id_salt("settings-page")
                 .max_height(height)
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    ui.set_max_width(900.0);
+                    ui.set_max_width(width.min(900.0));
                     match app.settings_page {
                         SettingsPage::General => general(app, ui),
                         SettingsPage::Indexing => indexing(app, ui),
@@ -117,7 +142,7 @@ pub(super) fn section(ui: &mut egui::Ui, title: &str) {
 pub(super) fn rows(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(id)
         .num_columns(2)
-        .min_col_width(LABEL_WIDTH)
+        .min_col_width(label_width(ui))
         .spacing([12.0, 8.0])
         .show(ui, add);
 }
@@ -152,7 +177,7 @@ pub(super) fn text_field(ui: &mut egui::Ui, text: &mut String, label: egui::Id, 
     ui.add(
         egui::TextEdit::singleline(text)
             .hint_text(hint)
-            .desired_width(FIELD_WIDTH),
+            .desired_width(field_width(ui)),
     )
     .labelled_by(label)
 }
@@ -232,7 +257,7 @@ fn map(app: &mut App, ui: &mut egui::Ui) {
 
             let label = ui.label(cat.tr("settings.map.tile_url")).id;
             ui.vertical(|ui| {
-                let edit = egui::TextEdit::singleline(&mut app.settings.tile_url).desired_width(FIELD_WIDTH);
+                let edit = egui::TextEdit::singleline(&mut app.settings.tile_url).desired_width(field_width(ui));
                 let edit = if invalid {
                     edit.text_color(ui.visuals().error_fg_color)
                 } else {
@@ -345,7 +370,7 @@ fn indexing(app: &mut App, ui: &mut egui::Ui) {
             &ui.add(
                 egui::TextEdit::multiline(&mut app.settings.excludes)
                     .desired_rows(4)
-                    .desired_width(FIELD_WIDTH),
+                    .desired_width(field_width(ui)),
             )
             .labelled_by(label),
         );
