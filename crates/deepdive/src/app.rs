@@ -553,7 +553,7 @@ impl App {
         }
         self.settings_fields_left();
         let mail = self.cfg.mail.clone();
-        self.settings.connections.start_mail_check(&mail, self.secrets.as_ref());
+        self.settings.connections.start_mail_check(&mail, &self.secrets);
     }
 
     /// "Verbindung prüfen" (Ollama): only with a valid address.
@@ -575,7 +575,7 @@ impl App {
         }
         self.settings
             .connections
-            .start_anthropic_check(crate::connections::ANTHROPIC_API, self.secrets.as_ref());
+            .start_anthropic_check(crate::connections::ANTHROPIC_API, &self.secrets);
     }
 
     /// The ffprobe/ffmpeg paths were edited (or "Erkennen" pressed): take them over and search again.

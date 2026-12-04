@@ -2,6 +2,7 @@
 //! the file system or the network (enforced by a source test in `tests/ui.rs`).
 
 mod connections;
+pub use connections::secret_edit_id;
 pub(crate) mod details;
 mod dialogs;
 mod filters;
@@ -27,6 +28,12 @@ const COLLAPSED_WIDTH: f32 = 30.0;
 
 /// Draws one frame: the library layout once the index is open, otherwise the screen for its state.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    if !(app.view == View::Settings && app.settings_page == SettingsPage::Connections) {
+        // left the page (also while typing in a hidden field): egui forgets what was typed there
+        connections::forget_secret_edits(ui.ctx());
+        app.settings.connections.smtp.input.clear();
+        app.settings.connections.anthropic.input.clear();
+    }
     match &app.state {
         StoreState::Ready(_) => library(app, ui),
         _ if app.view == View::Settings => screens::settings_without_store(app, ui),

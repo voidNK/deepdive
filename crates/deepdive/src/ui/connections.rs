@@ -209,6 +209,22 @@ fn anthropic(app: &mut App, ui: &mut egui::Ui, cat: &Catalog, act: &mut Actions)
     });
 }
 
+/// The fixed egui id of the hidden field of `kind`. egui keeps the text of a field (and its undo history) in its
+/// memory between frames, password fields too; that state is dropped as soon as the field is not being typed in.
+pub fn secret_edit_id(kind: SecretKind) -> egui::Id {
+    egui::Id::NULL.with(("deepdive-secret-field", kind.account()))
+}
+
+/// Drops what egui remembers of the hidden fields (text, undo history), so a typed secret does not stay in memory
+/// and "Ersetzen" cannot bring the old one back with undo.
+pub(crate) fn forget_secret_edits(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        for kind in [SecretKind::Smtp, SecretKind::Anthropic] {
+            d.remove::<egui::text_edit::TextEditState>(secret_edit_id(kind));
+        }
+    });
+}
+
 /// The hidden field of a password or key. A stored secret is never shown again: only "gespeichert" with
 /// "Ersetzen" and "Entfernen". Without a usable keychain the field is locked and says why.
 fn secret_field(
@@ -219,6 +235,8 @@ fn secret_field(
     kind: SecretKind,
     act: &mut Actions,
 ) {
+    let id = secret_edit_id(kind);
+    let mut typing = false;
     match &slot.status {
         SecretStatus::Unknown => {
             ui.weak(cat.tr("conn.secret.loading"));
@@ -229,6 +247,7 @@ fn secret_field(
                 ui.add_enabled(
                     false,
                     egui::TextEdit::singleline(&mut slot.input)
+                        .id(id)
                         .password(true)
                         .desired_width(field_width(ui)),
                 )
@@ -254,6 +273,7 @@ fn secret_field(
             let response = ui
                 .add(
                     egui::TextEdit::singleline(&mut slot.input)
+                        .id(id)
                         .password(true)
                         .desired_width(field_width(ui)),
                 )
@@ -261,7 +281,11 @@ fn secret_field(
             if response.lost_focus() {
                 act.store.push(kind);
             }
+            typing = response.has_focus();
         }
+    }
+    if !typing {
+        ui.ctx().data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
     }
 }
 

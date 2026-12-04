@@ -295,14 +295,22 @@ fn smtp_session(cfg: &MailConfig, password: &str, timeout: Duration) -> Result<(
     Ok(())
 }
 
-/// One check running on a thread; the UI polls it every frame while [`Check::running`].
-pub struct Check {
-    rx: Option<Receiver<Result<Vec<Model>, CheckError>>>,
+/// One check running on a thread; the UI polls it every frame while [`Check::running`]. `E` is the error of the
+/// job: [`CheckError`], or a wider one of the caller (e.g. reading the keychain inside the job).
+pub struct Check<E = CheckError> {
+    rx: Option<Receiver<Result<Vec<Model>, E>>>,
 }
 
 impl Check {
     /// Runs `job` on a new thread and calls `notify` (repaint) when it is done.
     pub fn start(job: impl FnOnce() -> Result<Vec<Model>, CheckError> + Send + 'static, notify: Notify) -> Check {
+        Check::start_with(job, notify)
+    }
+}
+
+impl<E: From<CheckError> + Send + 'static> Check<E> {
+    /// [`Check::start`] for a job with its own error type.
+    pub fn start_with(job: impl FnOnce() -> Result<Vec<Model>, E> + Send + 'static, notify: Notify) -> Check<E> {
         let (tx, rx) = mpsc::channel();
         /// Repaints when the thread ends, also by a panic (then `tx` is gone and `poll` reports it).
         struct NotifyOnDrop(Notify);
@@ -319,11 +327,11 @@ impl Check {
     }
 
     /// The result once the job is done (handed out once), `None` while it runs and afterwards.
-    pub fn poll(&mut self) -> Option<Result<Vec<Model>, CheckError>> {
+    pub fn poll(&mut self) -> Option<Result<Vec<Model>, E>> {
         let result = match self.rx.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(CheckError::Other("the check stopped unexpectedly".into())),
+            Err(TryRecvError::Disconnected) => Err(CheckError::Other("the check stopped unexpectedly".into()).into()),
         };
         self.rx = None;
         Some(result)

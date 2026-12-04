@@ -464,14 +464,28 @@ pub fn security_key(security: MailSecurity) -> &'static str {
     }
 }
 
-/// The Ollama address field: `http://` or `https://` with a host, without query, fragment or blanks; the trimmed
-/// text without trailing `/`, else `None` (not taken over, no check).
+/// The Ollama address field: `http://` or `https://` with a host, without user name or password (they would end up
+/// in `config.json`), query, fragment or blanks; the trimmed text without trailing `/`, else `None` (not taken over,
+/// no check).
 pub fn parse_ollama_url(text: &str) -> Option<String> {
     let t = text.trim();
     let lower = t.to_ascii_lowercase();
     let scheme = ["http://", "https://"].into_iter().find(|s| lower.starts_with(s))?;
-    let host = t[scheme.len()..].split('/').next().unwrap_or("");
-    if host.is_empty() || t.contains(['?', '#']) || t.chars().any(char::is_whitespace) {
+    let authority = t[scheme.len()..].split('/').next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        // IPv6 literal: up to the closing bracket
+        authority
+            .split_inclusive(']')
+            .next()
+            .filter(|h| h.len() > 2 && h.ends_with(']'))
+    } else {
+        authority.split(':').next()
+    };
+    if host.is_none_or(str::is_empty)
+        || authority.contains('@')
+        || t.contains(['?', '#'])
+        || t.chars().any(char::is_whitespace)
+    {
         return None;
     }
     Some(t.trim_end_matches('/').to_string())
@@ -568,10 +582,16 @@ pub fn failure_text(cat: &Catalog, failure: &Failure) -> String {
     }
 }
 
+impl From<CheckError> for Failure {
+    fn from(e: CheckError) -> Failure {
+        Failure::Check(e)
+    }
+}
+
 /// One "Verbindung prüfen" of the page: the running check and the last result (the number of models found).
 #[derive(Default)]
 pub struct CheckSlot {
-    check: Option<Check>,
+    check: Option<Check<Failure>>,
     pub result: Option<Result<usize, Failure>>,
 }
 
@@ -580,25 +600,17 @@ impl CheckSlot {
         self.check.as_ref().is_some_and(Check::running)
     }
 
-    fn start(&mut self, job: impl FnOnce() -> Result<Vec<Model>, CheckError> + Send + 'static, notify: &Notify) {
+    fn start(&mut self, job: impl FnOnce() -> Result<Vec<Model>, Failure> + Send + 'static, notify: &Notify) {
         self.result = None;
-        self.check = Some(Check::start(job, notify.clone()));
+        self.check = Some(Check::start_with(job, notify.clone()));
     }
 
-    /// The models of a check that just ended successfully.
-    fn poll(&mut self) -> Option<Vec<Model>> {
+    /// The outcome of a check that just ended (handed out once); it is also kept as `result`.
+    fn poll(&mut self) -> Option<Result<Vec<Model>, Failure>> {
         let result = self.check.as_mut()?.poll()?;
         self.check = None;
-        match result {
-            Ok(models) => {
-                self.result = Some(Ok(models.len()));
-                Some(models)
-            }
-            Err(e) => {
-                self.result = Some(Err(Failure::Check(e)));
-                None
-            }
-        }
+        self.result = Some(result.as_ref().map(Vec::len).map_err(Clone::clone));
+        Some(result)
     }
 }
 
@@ -727,46 +739,42 @@ impl ConnectionsForm {
         slot.replacing = false;
     }
 
-    /// "Entfernen": the secret leaves the keychain.
+    /// "Entfernen": the secret leaves the keychain. The keychain is asked again afterwards (deleting reports no
+    /// error): only a secret that is really gone counts as removed.
     pub fn remove_secret(&mut self, kind: SecretKind, secrets: &dyn Secrets) {
         secrets.delete(kind.account());
+        let status = match secrets.load(kind.account()) {
+            Ok(None) => SecretStatus::Missing,
+            Ok(Some(_)) => {
+                log::warn!(
+                    "the {} secret is still in the keychain after deleting it",
+                    kind.account()
+                );
+                SecretStatus::Unavailable("the stored secret could not be removed".into())
+            }
+            Err(e) => SecretStatus::Unavailable(e),
+        };
         let slot = self.secret(kind);
         slot.rx = None;
-        slot.status = SecretStatus::Missing;
+        slot.status = status;
         slot.replacing = false;
         slot.input.clear();
     }
 
-    /// The stored secret of `kind` for a check; a missing or unreadable one ends the check before it starts.
-    fn secret_for_check(&mut self, kind: SecretKind, secrets: &dyn Secrets) -> Result<String, Failure> {
-        match secrets.load(kind.account()) {
-            Ok(Some(secret)) => Ok(secret),
-            Ok(None) => {
-                self.secret(kind).status = SecretStatus::Missing;
-                Err(Failure::NoSecret(kind))
-            }
-            Err(e) => {
-                self.secret(kind).status = SecretStatus::Unavailable(e.clone());
-                Err(Failure::Keychain(e))
-            }
-        }
-    }
-
-    /// "Verbindung prüfen" of the mail block: log in with the stored password and log out.
-    pub fn start_mail_check(&mut self, mail: &MailConfig, secrets: &dyn Secrets) {
+    /// "Verbindung prüfen" of the mail block: on a thread, read the stored password, log in and log out.
+    pub fn start_mail_check(&mut self, mail: &MailConfig, secrets: &Arc<dyn Secrets>) {
         if self.mail_check.running() {
             return;
         }
-        match self.secret_for_check(SecretKind::Smtp, secrets) {
-            Ok(password) => {
-                let mail = mail.clone();
-                self.mail_check.start(
-                    move || smtp_check(&mail, &password, CHECK_TIMEOUT).map(|()| Vec::new()),
-                    &self.notify,
-                );
-            }
-            Err(failure) => self.mail_check.result = Some(Err(failure)),
-        }
+        let (mail, secrets) = (mail.clone(), secrets.clone());
+        self.mail_check.start(
+            move || {
+                let password = secret_for_check(SecretKind::Smtp, secrets.as_ref())?;
+                smtp_check(&mail, &password, CHECK_TIMEOUT)?;
+                Ok(Vec::new())
+            },
+            &self.notify,
+        );
     }
 
     /// "Verbindung prüfen" of the Ollama block; an invalid address starts nothing.
@@ -776,21 +784,35 @@ impl ConnectionsForm {
         }
         let Some(url) = parse_ollama_url(url) else { return };
         self.ollama_check
-            .start(move || ollama_models(&url, CHECK_TIMEOUT), &self.notify);
+            .start(move || Ok(ollama_models(&url, CHECK_TIMEOUT)?), &self.notify);
     }
 
-    /// "Verbindung prüfen" of the Anthropic block, against the API at `base`.
-    pub fn start_anthropic_check(&mut self, base: &str, secrets: &dyn Secrets) {
+    /// "Verbindung prüfen" of the Anthropic block, against the API at `base`; the key is read on the thread.
+    pub fn start_anthropic_check(&mut self, base: &str, secrets: &Arc<dyn Secrets>) {
         if self.anthropic_check.running() {
             return;
         }
-        match self.secret_for_check(SecretKind::Anthropic, secrets) {
-            Ok(key) => {
-                let base = base.to_string();
-                self.anthropic_check
-                    .start(move || anthropic_models(&base, &key, CHECK_TIMEOUT), &self.notify);
-            }
-            Err(failure) => self.anthropic_check.result = Some(Err(failure)),
+        let (base, secrets) = (base.to_string(), secrets.clone());
+        self.anthropic_check.start(
+            move || {
+                let key = secret_for_check(SecretKind::Anthropic, secrets.as_ref())?;
+                Ok(anthropic_models(&base, &key, CHECK_TIMEOUT)?)
+            },
+            &self.notify,
+        );
+    }
+
+    /// A check that ended on the keychain also tells the status of its secret.
+    fn note_keychain(&mut self, kind: SecretKind, failure: Failure) {
+        let status = match failure {
+            Failure::NoSecret(_) => SecretStatus::Missing,
+            Failure::Keychain(e) => SecretStatus::Unavailable(e),
+            _ => return,
+        };
+        let slot = self.secret(kind);
+        if !slot.replacing {
+            slot.rx = None;
+            slot.status = status;
         }
     }
 
@@ -811,13 +833,26 @@ impl ConnectionsForm {
                 }
             }
         }
-        self.mail_check.poll();
-        if let Some(models) = self.ollama_check.poll() {
+        if let Some(Err(failure)) = self.mail_check.poll() {
+            self.note_keychain(SecretKind::Smtp, failure);
+        }
+        if let Some(Ok(models)) = self.ollama_check.poll() {
             self.ollama_models = Some(models);
         }
-        if let Some(models) = self.anthropic_check.poll() {
-            self.anthropic_models = Some(models);
+        match self.anthropic_check.poll() {
+            Some(Ok(models)) => self.anthropic_models = Some(models),
+            Some(Err(failure)) => self.note_keychain(SecretKind::Anthropic, failure),
+            None => {}
         }
+    }
+}
+
+/// The stored secret of `kind` for a check, read on the check's thread (the keychain may wait for the user).
+fn secret_for_check(kind: SecretKind, secrets: &dyn Secrets) -> Result<String, Failure> {
+    match secrets.load(kind.account()) {
+        Ok(Some(secret)) => Ok(secret),
+        Ok(None) => Err(Failure::NoSecret(kind)),
+        Err(e) => Err(Failure::Keychain(e)),
     }
 }
 
@@ -1186,7 +1221,16 @@ mod tests {
             parse_ollama_url("HTTP://nas:11434").as_deref(),
             Some("HTTP://nas:11434")
         );
+        assert_eq!(
+            parse_ollama_url("http://[::1]:11434").as_deref(),
+            Some("http://[::1]:11434")
+        );
         for bad in [
+            "http://user:pw@nas:11434",
+            "http://user@nas",
+            "https://:secret@nas/",
+            "http://:11434",
+            "http://[]:11434",
             "",
             "localhost:11434",
             "ftp://nas:11434",
@@ -1339,18 +1383,20 @@ mod tests {
                 r#"{"data":[{"id":"claude-opus-5-5","display_name":"Claude Opus 5.5"}],"has_more":false}"#.into(),
             )
         });
-        let memory = Memory::default();
+        let memory = Arc::new(Memory::default());
+        let secrets: Arc<dyn Secrets> = memory.clone();
         let mut f = connections(&Config::default());
-        f.start_anthropic_check(&server.url, &memory);
-        assert!(!f.anthropic_check.running());
+        f.start_anthropic_check(&server.url, &secrets);
+        finish(&mut f, |f| &f.anthropic_check);
         assert_eq!(
             f.anthropic_check.result,
             Some(Err(Failure::NoSecret(SecretKind::Anthropic))),
             "no key: no request"
         );
+        assert_eq!(f.anthropic.status, SecretStatus::Missing);
         assert!(server.requests().is_empty());
         memory.save(ANTHROPIC_ACCOUNT, KEY).unwrap();
-        f.start_anthropic_check(&server.url, &memory);
+        f.start_anthropic_check(&server.url, &secrets);
         assert!(f.anthropic_check.running());
         assert_eq!(f.anthropic_check.result, None, "the old result is gone while it runs");
         finish(&mut f, |f| &f.anthropic_check);
@@ -1365,6 +1411,8 @@ mod tests {
         let mut f = connections(&Config::default());
         f.start_ollama_check(&format!("{}/?x", server.url));
         assert!(!f.ollama_check.running(), "invalid: not started");
+        f.start_ollama_check("http://user:pw@127.0.0.1:1");
+        assert!(!f.ollama_check.running(), "credentials in the address: not started");
         assert!(server.requests().is_empty());
         f.start_ollama_check(&server.url);
         finish(&mut f, |f| &f.ollama_check);
@@ -1383,11 +1431,78 @@ mod tests {
             ..Default::default()
         };
         let mut f = connections(&Config::default());
-        f.start_mail_check(&mail, &Memory::default());
+        f.start_mail_check(&mail, &(Arc::new(Memory::default()) as Arc<dyn Secrets>));
+        finish(&mut f, |f| &f.mail_check);
         assert_eq!(f.mail_check.result, Some(Err(Failure::NoSecret(SecretKind::Smtp))));
         assert!(listener.accept().is_err(), "nobody connected");
-        f.start_mail_check(&mail, &Memory::unavailable("locked"));
+        f.start_mail_check(&mail, &(Arc::new(Memory::unavailable("locked")) as Arc<dyn Secrets>));
+        finish(&mut f, |f| &f.mail_check);
         assert_eq!(f.mail_check.result, Some(Err(Failure::Keychain("locked".into()))));
+        assert_eq!(f.smtp.status, SecretStatus::Unavailable("locked".into()));
+    }
+
+    /// A keychain whose `load` waits for the test and notes the thread it ran on.
+    struct GatedSecrets {
+        gate: std::sync::Mutex<Receiver<()>>,
+        load_thread: std::sync::Mutex<Option<std::thread::ThreadId>>,
+    }
+
+    impl Secrets for GatedSecrets {
+        fn load(&self, _: &str) -> Result<Option<String>, String> {
+            *self.load_thread.lock().unwrap() = Some(std::thread::current().id());
+            let _ = self.gate.lock().unwrap().recv();
+            Ok(None)
+        }
+        fn save(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) {}
+    }
+
+    #[test]
+    fn checks_read_the_keychain_on_their_thread() {
+        let (release, gate) = channel();
+        let fake = Arc::new(GatedSecrets {
+            gate: std::sync::Mutex::new(gate),
+            load_thread: std::sync::Mutex::new(None),
+        });
+        let secrets: Arc<dyn Secrets> = fake.clone();
+        let mut f = connections(&Config::default());
+        // returns although the keychain does not answer yet
+        f.start_mail_check(&Config::default().mail, &secrets);
+        assert!(f.mail_check.running());
+        release.send(()).unwrap();
+        finish(&mut f, |f| &f.mail_check);
+        assert_eq!(f.mail_check.result, Some(Err(Failure::NoSecret(SecretKind::Smtp))));
+        let ran_on = fake.load_thread.lock().unwrap().expect("the keychain was read");
+        assert_ne!(ran_on, std::thread::current().id(), "not on the calling (UI) thread");
+    }
+
+    /// A keychain that forgets nothing: `delete` does nothing (and says nothing, like the real one on failure).
+    struct StickySecrets;
+
+    impl Secrets for StickySecrets {
+        fn load(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(Some("still here".into()))
+        }
+        fn save(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) {}
+    }
+
+    #[test]
+    fn removing_counts_only_when_the_secret_is_gone() {
+        let mut f = connections(&Config::default());
+        f.anthropic.status = SecretStatus::Stored;
+        f.remove_secret(SecretKind::Anthropic, &StickySecrets);
+        assert!(
+            matches!(f.anthropic.status, SecretStatus::Unavailable(_)),
+            "not reported as removed: {:?}",
+            f.anthropic.status
+        );
+        f.smtp.status = SecretStatus::Stored;
+        f.remove_secret(SecretKind::Smtp, &Memory::unavailable("locked"));
         assert_eq!(f.smtp.status, SecretStatus::Unavailable("locked".into()));
     }
 }

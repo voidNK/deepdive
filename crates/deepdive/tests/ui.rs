@@ -2219,10 +2219,19 @@ fn smtp_password_goes_to_keychain_not_config() {
     h.get_by_role_and_label(Role::PasswordInput, "Password")
         .type_text("  pw-SECRET-4711 ");
     h.run();
+    let field = deepdive::ui::secret_edit_id(deepdive::settings::SecretKind::Smtp);
+    assert!(
+        eframe::egui::text_edit::TextEditState::load(&h.ctx, field).is_some(),
+        "egui holds the field while it is typed in"
+    );
     // leave the field
     h.get_by_role_and_label(Role::TextInput, "Server").focus();
     h.run();
     h.run();
+    assert!(
+        eframe::egui::text_edit::TextEditState::load(&h.ctx, field).is_none(),
+        "nothing of the typed password (text, undo history) stays in egui"
+    );
     use deepdive::secrets::Secrets;
     assert_eq!(
         memory.load("smtp"),
@@ -2235,6 +2244,22 @@ fn smtp_password_goes_to_keychain_not_config() {
         h.query_by_role_and_label(Role::PasswordInput, "Password").is_none(),
         "the field is gone"
     );
+    // "Replace": a fresh field without the old text or its undo history
+    h.get_by_label("Replace").click();
+    h.run();
+    h.get_by_role_and_label(Role::PasswordInput, "Password").focus();
+    h.run();
+    let state = eframe::egui::text_edit::TextEditState::load(&h.ctx, field).unwrap_or_default();
+    let mut undoer = state.undoer();
+    let mut current = Default::default();
+    for _ in 0..100 {
+        let Some(earlier) = undoer.undo(&current).cloned() else {
+            break;
+        };
+        let (_, text): &(_, String) = &earlier;
+        assert!(!text.contains("pw-SECRET"), "undo would bring the old password back");
+        current = earlier;
+    }
     h.get_by_role_and_label(Role::TextInput, "User name").focus();
     h.run();
     saved_config(&mut h, tmp.path(), |c| {
@@ -2400,4 +2425,71 @@ fn no_encryption_shows_a_warning() {
     saved_config(&mut h, tmp.path(), |c| {
         c.mail.security == deepdive_core::config::MailSecurity::None
     });
+}
+
+/// A keychain that can be read (nothing stored) but refuses to save; it notes how often it was asked to.
+#[derive(Default)]
+struct RefusingKeychain {
+    saves: std::sync::atomic::AtomicUsize,
+}
+
+impl deepdive::secrets::Secrets for RefusingKeychain {
+    fn load(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn save(&self, _: &str, _: &str) -> Result<(), String> {
+        self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err("locked by test".into())
+    }
+    fn delete(&self, _: &str) {}
+}
+
+#[test]
+fn failed_keychain_save_keeps_the_secret_nowhere() {
+    let tmp = tempfile::tempdir().unwrap();
+    // the log of this run goes into the test's data folder
+    let data_dir = Dirs::in_dir(tmp.path()).data_dir;
+    deepdive::logging::init(&data_dir);
+    let keychain = Arc::new(RefusingKeychain::default());
+    let mut h = connections_page(tmp.path(), keychain.clone(), |_| {});
+    step_until(&mut h, "the password field", |h| {
+        h.query_by_role_and_label(Role::PasswordInput, "Password")
+            .is_some_and(|n| !n.accesskit_node().is_disabled())
+    });
+    type_into(&mut h, "Server", "mail.example.org");
+    h.get_by_role_and_label(Role::PasswordInput, "Password").focus();
+    h.run();
+    h.get_by_role_and_label(Role::PasswordInput, "Password")
+        .type_text("pw-SECRET-4711");
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Server").focus();
+    h.run();
+    h.run();
+    assert_eq!(
+        keychain.saves.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the keychain was asked"
+    );
+    let field = h.get_by_role_and_label(Role::PasswordInput, "Password");
+    assert!(field.accesskit_node().is_disabled(), "the field is locked");
+    assert!(
+        h.query_by_label_contains("locked by test").is_some(),
+        "the block says why"
+    );
+    assert!(h.query_by_label("Saved").is_none());
+    assert!(
+        eframe::egui::text_edit::TextEditState::load(
+            &h.ctx,
+            deepdive::ui::secret_edit_id(deepdive::settings::SecretKind::Smtp)
+        )
+        .is_none(),
+        "egui keeps nothing of it"
+    );
+    h.get_by_role_and_label(Role::TextInput, "User name").focus();
+    h.run();
+    saved_config(&mut h, tmp.path(), |c| c.mail.host == "mail.example.org");
+    assert!(!config_text(tmp.path()).contains("pw-SECRET"), "not in config.json");
+    let log = std::fs::read_to_string(data_dir.join("deepdive.log")).unwrap_or_default();
+    assert!(log.contains("locked by test"), "the failure is logged: {log}");
+    assert!(!log.contains("pw-SECRET"), "but never the secret");
 }
