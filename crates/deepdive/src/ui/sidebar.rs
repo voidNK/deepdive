@@ -15,20 +15,35 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let cat = app.cat;
     let lib = &mut app.lib;
     let withheld = app.index.withheld().to_vec();
-    if let Some(status) = &lib.status {
-        let color = if status.error {
-            ui.visuals().error_fg_color
-        } else {
-            ui.visuals().text_color()
-        };
-        ui.colored_label(color, &status.text);
-    }
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        spaces(lib, &cat, &withheld, ui);
+    let show_info = &mut app.show_info;
+    // the version at the bottom of the column; a click opens the info window
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+        let version = cat.trf("info.version", &[("version", deepdive_core::VERSION)]);
+        if ui
+            .add(egui::Label::new(egui::RichText::new(version).weak()).sense(Sense::click()))
+            .on_hover_text(cat.tr("info.title"))
+            .clicked()
+        {
+            *show_info = true;
+        }
         ui.separator();
-        quick_filters(lib, &cat, ui);
-        ui.separator();
-        saved_searches(lib, &cat, ui);
+        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+            if let Some(status) = &lib.status {
+                let color = if status.error {
+                    ui.visuals().error_fg_color
+                } else {
+                    ui.visuals().text_color()
+                };
+                ui.colored_label(color, &status.text);
+            }
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                spaces(lib, &cat, &withheld, ui);
+                ui.separator();
+                quick_filters(lib, &cat, ui);
+                ui.separator();
+                saved_searches(lib, &cat, ui);
+            });
+        });
     });
 }
 

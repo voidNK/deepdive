@@ -1009,9 +1009,18 @@ fn info_dialog_shows_version_and_donation_links() {
     ready(&mut h);
     let opener = Arc::new(RecordingUrlOpener::default());
     h.state_mut().set_url_opener(opener.clone());
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    // at the bottom of the left column; a click there opens the info window too
+    assert_eq!(h.query_all_by_label(&version).count(), 1);
+    assert!(h.query_by_role_and_label(Role::Button, "PayPal").is_none());
+    h.get_by_label(&version).click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "PayPal");
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
     h.get_by_role_and_label(Role::Button, "i").click();
     h.run();
-    h.get_by_label(&format!("Version {}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(h.query_all_by_label(&version).count(), 2, "left column and info window");
     h.get_by_role_and_label(Role::Button, "PayPal");
     // Nothing is opened before a click.
     assert!(opener.urls().is_empty());

@@ -12,7 +12,7 @@ use rusqlite::types::{ToSql, Value};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter};
 
 pub use super::schema::SCHEMA_VERSION;
-use super::schema::{Dialect, MIGRATIONS, ddl, plan_migrations};
+use super::schema::{Dialect, MIGRATIONS, SQLITE_FTS, ddl, plan_migrations};
 use super::{
     FileDetail, FolderAdded, FolderPlan, IndexStats, LOCK_TIMEOUT_SECS, META_COLS, META_DONE, META_ERROR, META_PENDING,
     PendingFile, PendingThumb, ScannedFile, Store, THUMB_DONE, THUMB_NONE, THUMB_PENDING, ThumbResult, disk_spellings,
@@ -94,10 +94,9 @@ fn init_schema(conn: &mut Connection) -> Result<()> {
     for stmt in ddl(Dialect::Sqlite) {
         tx.execute_batch(&stmt).with_context(|| format!("schema: {stmt}"))?;
     }
+    tx.execute_batch(SQLITE_FTS)?;
     tx.execute_batch(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5(name, title, headline, description, keywords, \
-         persons, place, tokenize = 'unicode61 remove_diacritics 2');
-         CREATE TRIGGER IF NOT EXISTS file_fts_ad AFTER DELETE ON file BEGIN \
+        "CREATE TRIGGER IF NOT EXISTS file_fts_ad AFTER DELETE ON file BEGIN \
          DELETE FROM file_fts WHERE rowid = old.id; END;",
     )?;
     let has_id: i64 = tx.query_row(
@@ -123,6 +122,15 @@ fn init_schema(conn: &mut Connection) -> Result<()> {
                 for stmt in m.sqlite {
                     tx.execute_batch(stmt)
                         .with_context(|| format!("migration to {}: {stmt}", m.to))?;
+                }
+            }
+            if steps.iter().any(|m| m.rebuild_fts) {
+                let ids = tx
+                    .prepare("SELECT id FROM file")?
+                    .query_map([], |r| r.get::<_, FileId>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for id in ids {
+                    rebuild_fts(&tx, id)?;
                 }
             }
             if let Some(last) = steps.last() {
@@ -395,6 +403,18 @@ fn string_list(tx: &Transaction, sql: &str, id: FileId) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// Writes the `file_fts` row of file `?1` with keywords `?2` and persons `?3` (each joined by spaces); `other` gets
+/// the remaining IPTC text fields and the categories. The same fields as PostgreSQL's `rebuild_fts`.
+const FTS_INSERT: &str = "INSERT INTO file_fts (rowid, name, title, headline, description, keywords, persons, place, \
+     other) SELECT id, name, COALESCE(title, ''), COALESCE(headline, ''), COALESCE(description, ''), ?2, ?3, \
+     TRIM(COALESCE(sublocation, '') || ' ' || COALESCE(city, '') || ' ' || COALESCE(region, '') || ' ' || \
+     COALESCE(country, '') || ' ' || COALESCE(location, '')), \
+     TRIM(COALESCE(event, '') || ' ' || COALESCE(creator, '') || ' ' || COALESCE(creator_title, '') || ' ' || \
+     COALESCE(copyright, '') || ' ' || COALESCE(credit, '') || ' ' || COALESCE(source, '') || ' ' || \
+     COALESCE(category, '') || ' ' || COALESCE(instructions, '') || ' ' || COALESCE(job_id, '') || ' ' || \
+     COALESCE((SELECT group_concat(c.category, ' ') FROM file_category c WHERE c.file_id = file.id), '')) \
+     FROM file WHERE id = ?1";
+
 /// Writes the FTS row of a freshly extracted file from the in-memory keyword/person lists.
 fn write_fts(tx: &Transaction, id: FileId, keywords: &[String], persons: &[String]) -> Result<()> {
     tx.prepare_cached("DELETE FROM file_fts WHERE rowid = ?1")?
@@ -402,13 +422,8 @@ fn write_fts(tx: &Transaction, id: FileId, keywords: &[String], persons: &[Strin
     let mut kw: Vec<&str> = keywords.iter().map(String::as_str).collect();
     kw.sort_unstable();
     kw.dedup();
-    tx.prepare_cached(
-        "INSERT INTO file_fts (rowid, name, title, headline, description, keywords, persons, place) \
-         SELECT id, name, COALESCE(title, ''), COALESCE(headline, ''), COALESCE(description, ''), ?2, ?3, \
-         TRIM(COALESCE(sublocation, '') || ' ' || COALESCE(city, '') || ' ' || COALESCE(region, '') || ' ' || \
-         COALESCE(country, '')) FROM file WHERE id = ?1",
-    )?
-    .execute(params![id, kw.join(" "), persons.join(" ")])?;
+    tx.prepare_cached(FTS_INSERT)?
+        .execute(params![id, kw.join(" "), persons.join(" ")])?;
     Ok(())
 }
 
@@ -422,13 +437,8 @@ fn rebuild_fts(tx: &Transaction, id: FileId) -> Result<()> {
         id,
     )?;
     let persons = string_list(tx, "SELECT name FROM file_person WHERE file_id = ?1 ORDER BY id", id)?;
-    tx.prepare_cached(
-        "INSERT INTO file_fts (rowid, name, title, headline, description, keywords, persons, place) \
-         SELECT id, name, COALESCE(title, ''), COALESCE(headline, ''), COALESCE(description, ''), ?2, ?3, \
-         TRIM(COALESCE(sublocation, '') || ' ' || COALESCE(city, '') || ' ' || COALESCE(region, '') || ' ' || \
-         COALESCE(country, '')) FROM file WHERE id = ?1",
-    )?
-    .execute(params![id, keywords.join(" "), persons.join(" ")])?;
+    tx.prepare_cached(FTS_INSERT)?
+        .execute(params![id, keywords.join(" "), persons.join(" ")])?;
     Ok(())
 }
 
@@ -1463,6 +1473,49 @@ mod tests {
         s.save_extracted(&[(id, Ok(Extracted::default()))]).unwrap();
         assert_eq!(count(&*h, "SELECT COUNT(*) FROM file_fts WHERE rowid = ?1", id), 1);
         assert_eq!(count(&*h, q, id), 0);
+    }
+
+    #[test]
+    fn upgrade_from_schema_1_puts_copyright_into_the_free_text_index() {
+        let d = tempdir().unwrap();
+        let p = d.path().join("v1.sqlite");
+        let media = d.path().join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        {
+            let s = SqliteStore::open(&p).unwrap();
+            let a = s.create_space("A").unwrap();
+            let FolderAdded::NewRoot(r) = s.add_folder(a, &media).unwrap() else {
+                panic!()
+            };
+            s.upsert_scanned(r, &[sf("a.jpg", 1)]).unwrap();
+            let id = id_of(&s, r, "a.jpg");
+            let mut e = Extracted::default();
+            e.meta.copyright = Some("© Nando Pérez".into());
+            s.save_extracted(&[(id, Ok(e))]).unwrap();
+        }
+        // what a 0.1.0-rc.3 index looks like: the full-text table without `other`, schema 1
+        Connection::open(&p)
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE file_fts;
+                 CREATE VIRTUAL TABLE file_fts USING fts5(name, title, headline, description, keywords, persons, \
+                 place, tokenize = 'unicode61 remove_diacritics 2');
+                 INSERT INTO file_fts (rowid, name) SELECT id, name FROM file;
+                 UPDATE schema_version SET version = 1;",
+            )
+            .unwrap();
+        let s = SqliteStore::open(&p).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        let q = Query {
+            text: Some("NANDO".into()),
+            ..Query::default()
+        };
+        let page = Page { offset: 0, limit: 10 };
+        assert_eq!(s.search(&q, page).unwrap().hits.len(), 1);
+        assert_eq!(
+            s.count_for_test("SELECT COUNT(*) FROM file_fts WHERE file_fts MATCH 'perez'"),
+            1
+        );
     }
 
     #[test]

@@ -215,6 +215,16 @@ fn init(c: &mut postgres::Client, schema: &str) -> Result<()> {
                         .with_context(|| format!("migration to {}: {stmt}", m.to))?;
                 }
             }
+            if steps.iter().any(|m| m.rebuild_fts) {
+                let ids: Vec<FileId> = tx
+                    .query("SELECT id FROM file ORDER BY id", &[])?
+                    .iter()
+                    .map(|r| r.get(0))
+                    .collect();
+                for chunk in ids.chunks(FTS_REBUILD_CHUNK) {
+                    rebuild_fts(&mut tx, chunk)?;
+                }
+            }
             if let Some(last) = steps.last() {
                 tx.execute("UPDATE schema_version SET version = $1", &[&last.to])?;
             }
@@ -337,6 +347,9 @@ fn lock_root_changes(tx: &mut Transaction) -> Result<()> {
     Ok(())
 }
 
+/// Files per statement when the whole full-text index is written anew after a schema upgrade.
+const FTS_REBUILD_CHUNK: usize = 5000;
+
 /// Text for `file_fts.doc` (`to_tsvector('simple', <this>)`): the parts joined, run through `fold_search`, and every
 /// character that is not a letter or digit replaced by a space, so the stored tokens are exactly the runs
 /// `PgDialect::fts_query` searches for (e.g. `IMG_1234.jpg` gives `img 1234 jpg`).
@@ -349,7 +362,8 @@ pub(crate) fn fts_document(parts: &[Option<&str>]) -> String {
 }
 
 /// Replaces the `file_fts` rows of `ids` from the current file/keyword/person data — the same fields as SQLite's
-/// `rebuild_fts`: name, title, headline, description, keywords, persons and place.
+/// `FTS_INSERT`: name, title, headline, description, keywords, persons, place and the other IPTC text fields
+/// (event, creator, copyright, credit, source, category, instructions, job id).
 pub(crate) fn rebuild_fts(tx: &mut Transaction, ids: &[FileId]) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
@@ -359,13 +373,16 @@ pub(crate) fn rebuild_fts(tx: &mut Transaction, ids: &[FileId]) -> Result<()> {
          (SELECT string_agg(k.text, ' ' ORDER BY k.text) FROM file_keyword fk JOIN keyword k ON k.id = fk.keyword_id \
           WHERE fk.file_id = f.id), \
          (SELECT string_agg(p.name, ' ' ORDER BY p.id) FROM file_person p WHERE p.file_id = f.id), \
-         f.sublocation, f.city, f.region, f.country FROM file f WHERE f.id = ANY($1)",
+         f.sublocation, f.city, f.region, f.country, f.location, \
+         f.event, f.creator, f.creator_title, f.copyright, f.credit, f.source, f.category, f.instructions, f.job_id, \
+         (SELECT string_agg(c.category, ' ' ORDER BY c.id) FROM file_category c WHERE c.file_id = f.id) \
+         FROM file f WHERE f.id = ANY($1)",
         &[&ids],
     )?;
     let mut fids = Vec::with_capacity(rows.len());
     let mut docs = Vec::with_capacity(rows.len());
     for r in &rows {
-        let parts: Vec<Option<&str>> = (1..=10).map(|i| r.get(i)).collect();
+        let parts: Vec<Option<&str>> = (1..r.len()).map(|i| r.get(i)).collect();
         fids.push(r.get::<_, FileId>(0));
         docs.push(fts_document(&parts));
     }
@@ -1079,6 +1096,36 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(e.contains("newer deepdive"), "{e}");
+    }
+
+    #[test]
+    fn upgrade_from_schema_1_puts_copyright_into_the_free_text_index() {
+        let Some(url) = pg_test_url() else { return };
+        let schema = format!("dd_test_{}", uuid::Uuid::new_v4().simple());
+        let _guard = Cleanup::new(&url, &[&format!("DROP SCHEMA IF EXISTS {schema} CASCADE")]);
+        let media = tempfile::tempdir().unwrap();
+        let first = PgStore::connect_url(&url, &schema, SslMode::Disable).unwrap();
+        let a = first.create_space("A").unwrap();
+        let FolderAdded::NewRoot(r) = first.add_folder(a, media.path()).unwrap() else {
+            panic!()
+        };
+        first.upsert_scanned(r, &[sf("a.jpg", 1)]).unwrap();
+        let id = id_of(&first, r, "a.jpg");
+        let mut e = Extracted::default();
+        e.meta.copyright = Some("© Nando Pérez".into());
+        first.save_extracted(&[(id, Ok(e))]).unwrap();
+        // a 0.1.0-rc.3 index: schema 1, full-text documents without the copyright
+        first.exec_for_test("UPDATE file_fts SET doc = to_tsvector('simple', 'a jpg')");
+        first.exec_for_test("UPDATE schema_version SET version = 1");
+        drop(first);
+        let s = PgStore::connect_url(&url, &schema, SslMode::Disable).unwrap();
+        assert_eq!(s.schema_version().unwrap(), crate::store::SCHEMA_VERSION);
+        let q = crate::query::Query {
+            text: Some("NANDO".into()),
+            ..Default::default()
+        };
+        let page = crate::query::Page { offset: 0, limit: 10 };
+        assert_eq!(s.search(&q, page).unwrap().hits.len(), 1);
     }
 
     #[test]

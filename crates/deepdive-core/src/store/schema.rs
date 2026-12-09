@@ -4,7 +4,7 @@
 use anyhow::{Result, bail};
 
 /// Current schema version; stored in `schema_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
@@ -18,10 +18,25 @@ pub struct Migration {
     pub to: i64,
     pub sqlite: &'static [&'static str],
     pub postgres: &'static [&'static str],
+    /// After the statements, the full-text index of every file is written anew (its fields changed).
+    pub rebuild_fts: bool,
 }
 
-/// All upgrade steps, ascending by `to`. Empty while the schema is at version 1.
-pub const MIGRATIONS: &[Migration] = &[];
+/// SQLite's full-text table: the searchable text of a file in a few columns (`other`: the remaining IPTC text
+/// fields such as copyright, creator, credit, source, event, category, instructions and job id).
+pub const SQLITE_FTS: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5(name, title, headline, description, \
+     keywords, persons, place, other, tokenize = 'unicode61 remove_diacritics 2')";
+
+/// All upgrade steps, ascending by `to`.
+pub const MIGRATIONS: &[Migration] = &[
+    // 2: the free-text search also covers copyright, creator, credit, source, event, category, instructions, job id
+    Migration {
+        to: 2,
+        sqlite: &["DROP TABLE IF EXISTS file_fts", SQLITE_FTS],
+        postgres: &[],
+        rebuild_fts: true,
+    },
+];
 
 /// The steps to run to take a database from version `db` to `target` (in order).
 /// Fails if the database is newer than `target`.
@@ -174,11 +189,13 @@ mod tests {
             to: 2,
             sqlite: &["a"],
             postgres: &["a"],
+            rebuild_fts: false,
         },
         Migration {
             to: 3,
             sqlite: &["b"],
             postgres: &["b"],
+            rebuild_fts: false,
         },
     ];
 

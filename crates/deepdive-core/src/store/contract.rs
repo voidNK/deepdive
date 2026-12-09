@@ -1152,6 +1152,7 @@ pub(crate) mod query_cases {
             (
                 id("sub/Müller.jpg"),
                 ex(|e| {
+                    e.meta.copyright = Some("© Nando Pérez".into());
                     e.meta.make = Some("Sony".into());
                     e.meta.iso = Some(800);
                     e.meta.taken_at = Some("2024-06-10T08:00:00".into());
@@ -1266,6 +1267,8 @@ pub(crate) mod query_cases {
         assert_eq!(names(&fx, &t("mull")), vec!["Müller.jpg"]);
         assert_eq!(names(&fx, &t("kolos")), vec!["rome.jpg"]);
         assert_eq!(names(&fx, &t("sunset")), vec!["rome.jpg"]);
+        // the other IPTC text fields count too (copyright here), without regard to case
+        assert_eq!(names(&fx, &t("NANDO")), vec!["Müller.jpg"]);
         assert_eq!(names(&fx, &t("   ")).len(), 8);
     }
 

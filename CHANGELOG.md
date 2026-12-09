@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Free-text search also covers copyright, creator (and job title), credit, source, event, category,
+  instructions, job id and location; as before without regard to case. An existing index is updated once when it
+  is opened (schema 2).
+- The version is shown at the bottom of the left column; a click opens the info window.
+
 ## 0.1.0-rc.3 – 2026-12-04 (pre-release)
 
 - Search: the IPTC text fields (person, event, category, place, city, region, country, creator, credit, job id) now
