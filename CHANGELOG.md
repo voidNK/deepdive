@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.1.0-rc.4 – 2026-12-09 (pre-release)
+## 0.1.0-rc.5 – 2026-12-09 (pre-release)
+
+- The macOS builds run on our own Mac; 0.1.0-rc.4 was not published because GitHub had no macOS machine free.
+
+## 0.1.0-rc.4 – 2026-12-09 (not published)
 
 - Free-text search also covers copyright, creator (and job title), credit, source, event, category,
   instructions, job id and location; as before without regard to case. An existing index is updated once when it

@@ -17,6 +17,6 @@ mod tests {
 
     #[test]
     fn version_is_workspace_version() {
-        assert_eq!(VERSION, "0.1.0-rc.4");
+        assert_eq!(VERSION, "0.1.0-rc.5");
     }
 }
