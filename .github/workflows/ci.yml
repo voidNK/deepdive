@@ -15,7 +15,8 @@ env:
 jobs:
   build:
     name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    # macOS on our own Mac (nmp) for pushes; pull requests stay on GitHub's machines, so nobody else's code runs there
+    runs-on: ${{ (matrix.os == 'macos-latest' && github.event_name != 'pull_request') && fromJSON('["self-hosted", "macOS", "ARM64", "nmp"]') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:

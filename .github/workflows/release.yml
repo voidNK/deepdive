@@ -14,7 +14,8 @@ env:
 jobs:
   build:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    # the macOS builds run on our own Mac (nmp); release tags are only pushed by the owner
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted", "macOS", "ARM64", "nmp"]') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
