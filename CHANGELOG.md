@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-rc.6 – 2026-12-09 (pre-release)
 
 - Folder tree: the folders of a space open into their subfolders (as found in the index, with file counts); every
   subfolder can be selected for the search. A saved search on a subfolder opens the tree down to it.
