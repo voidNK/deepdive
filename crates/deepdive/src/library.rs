@@ -2,7 +2,7 @@
 //! Nothing here draws; the UI reads this state and calls its methods. All index work goes through [`Engine`]
 //! requests (queued in an outbox, sent once per frame), so the UI never blocks.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use deepdive_core::i18n::Catalog;
 use deepdive_core::model::{FileId, Root, RootId, Space, SpaceFolder, SpaceId};
 use deepdive_core::query::{Facet, FolderScope, GpsFilter, MapRequest, Page, Query, SortField};
-use deepdive_core::store::{FileDetail, FolderAdded, IndexStats};
+use deepdive_core::store::{FileDetail, FolderAdded, IndexStats, SubFolder};
 
 use crate::engine::{self, Engine, Reply, Request};
 use crate::form::{FormError, GpsMode, SearchForm};
@@ -83,6 +83,13 @@ pub struct Library {
     pub all_count: Option<u64>,
     /// File count per distinct (root, sub path) of the spaces' folders; empty until the first answer.
     pub folder_counts: Vec<(RootId, String, u64)>,
+    /// The folder tree: the folders below (root, sub path), `None` while they are asked for. Kept across refreshes
+    /// (the old list shows until the new one arrives).
+    subfolders: HashMap<(RootId, String), Option<Vec<SubFolder>>>,
+    /// Generation of the folder tree (own counter; raised when the index changed).
+    subfolders_gen: u64,
+    /// The selected folder was set from outside the tree (saved search): its parents are opened once.
+    pub reveal_folder: bool,
     /// The last answer of the statistics page; `None` until the first one.
     pub stats: Option<Result<IndexStats, String>>,
     /// The hits of the last accepted search, loaded page by page.
@@ -179,11 +186,17 @@ fn without_own_field(mut q: Query, facet: Facet) -> Query {
 }
 
 /// Whether `space` lists the folder `scope`.
+/// True if `scope` is one of the space's folders or lies below one of them.
 fn has_folder(space: &Space, scope: &FolderScope) -> bool {
     space
         .folders
         .iter()
-        .any(|f| f.root_id == scope.root && f.sub_path == scope.sub_path)
+        .any(|f| f.root_id == scope.root && is_within(&scope.sub_path, &f.sub_path))
+}
+
+/// True if sub-path `path` is `folder` or lies below it (`""` is the whole root).
+pub(crate) fn is_within(path: &str, folder: &str) -> bool {
+    folder.is_empty() || path == folder || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Requests that change the index (held back while it is being moved).
@@ -193,6 +206,7 @@ fn writes(r: &Request) -> bool {
         Request::Search { .. }
             | Request::Facet { .. }
             | Request::Stats { .. }
+            | Request::Subfolders { .. }
             | Request::SpaceCounts { .. }
             | Request::Detail { .. }
             | Request::MapClusters { .. }
@@ -238,6 +252,9 @@ impl Library {
             counts: Vec::new(),
             all_count: None,
             folder_counts: Vec::new(),
+            subfolders: HashMap::new(),
+            subfolders_gen: 0,
+            reveal_folder: false,
             results: Results::default(),
             selected: None,
             scroll_to: None,
@@ -322,6 +339,9 @@ impl Library {
         self.counts.clear();
         self.all_count = None;
         self.folder_counts.clear();
+        self.subfolders.clear();
+        self.subfolders_gen += 1;
+        self.reveal_folder = false;
         self.stats = None;
         self.stats_gen += 1;
         self.stats_loading = false;
@@ -503,6 +523,35 @@ impl Library {
     fn request_counts(&mut self) {
         self.counts_gen += 1;
         self.outbox.push(Request::SpaceCounts { r#gen: self.counts_gen });
+        self.refresh_subfolders();
+    }
+
+    /// The folders below `parent` of root `root`; `None` until they arrived (the first call asks for them).
+    pub fn subfolders(&mut self, root: RootId, parent: &str) -> Option<&[SubFolder]> {
+        let key = (root, parent.to_string());
+        if !self.subfolders.contains_key(&key) {
+            self.subfolders.insert(key.clone(), None);
+            self.outbox.push(Request::Subfolders {
+                r#gen: self.subfolders_gen,
+                root,
+                parent: parent.to_string(),
+            });
+        }
+        self.subfolders.get(&key).and_then(|v| v.as_deref())
+    }
+
+    /// The index changed (with the counts): every folder list shown so far is asked for again; the old lists stay
+    /// until the new ones arrive.
+    fn refresh_subfolders(&mut self) {
+        self.subfolders_gen += 1;
+        let keys: Vec<(RootId, String)> = self.subfolders.keys().cloned().collect();
+        for (root, parent) in keys {
+            self.outbox.push(Request::Subfolders {
+                r#gen: self.subfolders_gen,
+                root,
+                parent,
+            });
+        }
     }
 
     /// Asks for the counts and sizes of the index (the statistics page; at opening and after "Refresh").
@@ -644,6 +693,8 @@ impl Library {
             }
         }
         self.replace_form(form);
+        // a subfolder deep in the tree: its parents are opened so it can be seen
+        self.reveal_folder = self.form.folder.is_some();
     }
 
     // ---- map -------------------------------------------------------------------------------------------------
@@ -710,6 +761,18 @@ impl Library {
             Reply::Stats { r#gen, result } if engine::accept(self.stats_gen, r#gen) => {
                 self.stats = Some(result);
                 self.stats_loading = false;
+            }
+            Reply::Subfolders {
+                r#gen,
+                root,
+                parent,
+                result,
+            } if engine::accept(self.subfolders_gen, r#gen) => {
+                let list = result.unwrap_or_else(|e| {
+                    log::warn!("folder tree: {e}");
+                    Vec::new()
+                });
+                self.subfolders.insert((root, parent), Some(list));
             }
             Reply::Spaces(Ok(spaces)) => {
                 let space_gone = self.form.space.is_some_and(|s| !spaces.iter().any(|x| x.id == s));
@@ -793,7 +856,7 @@ impl Library {
                 }
             }
             // Stale searches and facets are dropped.
-            Reply::Facet { .. } | Reply::SpaceCounts { .. } | Reply::Stats { .. } => {}
+            Reply::Facet { .. } | Reply::SpaceCounts { .. } | Reply::Stats { .. } | Reply::Subfolders { .. } => {}
         }
     }
 
@@ -1347,6 +1410,15 @@ mod tests {
         };
         lib.handle(reply, &cat, Instant::now());
         assert_eq!(lib.all_count, Some(5));
+    }
+
+    #[test]
+    fn is_within_compares_whole_folder_names() {
+        assert!(is_within("2024/Italien", ""));
+        assert!(is_within("2024/Italien", "2024"));
+        assert!(is_within("2024", "2024"));
+        assert!(!is_within("2024x/a", "2024"), "a prefix of a name is another folder");
+        assert!(!is_within("2024", "2024/Italien"));
     }
 
     #[test]

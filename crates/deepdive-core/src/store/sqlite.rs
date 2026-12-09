@@ -19,6 +19,7 @@ use super::{
     file_stats_sql, kind_from, merged_sub, plan_add_folder, rel_under, root_label, status_from, status_str,
     transfer::{Cell, ColType, Row, TableSpec, column_list, select_sql},
 };
+use super::{SubFolder, sort_subfolders, subfolder_prefix};
 use crate::extract::{EXTRACTOR_VERSION, IO_ERROR_PREFIX, VANISHED_ERROR};
 use crate::model::{
     Extracted, FileId, MediaMeta, RawTag, Root, RootId, RootStatus, Space, SpaceFolder, SpaceId, TagNs, Thumb,
@@ -1033,6 +1034,28 @@ impl Store for SqliteStore {
                 .execute(params![THUMB_PENDING, THUMB_NONE])?;
             Ok(n as u64)
         })
+    }
+
+    fn subfolders(&self, root: RootId, parent: &str) -> Result<Vec<SubFolder>> {
+        let prefix = subfolder_prefix(parent);
+        let c = lock(&self.reader)?;
+        let mut st = c.prepare_cached(
+            "SELECT substr(rest, 1, instr(rest, '/') - 1) AS child, COUNT(*), \
+             MAX(instr(substr(rest, instr(rest, '/') + 1), '/') > 1) FROM \
+             (SELECT substr(rel_path, length(?2) + 1) AS rest FROM file \
+              WHERE root_id = ?1 AND substr(rel_path, 1, length(?2)) = ?2) \
+             WHERE instr(rest, '/') > 1 GROUP BY child",
+        )?;
+        let rows = st
+            .query_map(params![root, prefix], |r| {
+                Ok(SubFolder {
+                    name: r.get(0)?,
+                    files: r.get::<_, i64>(1)? as u64,
+                    has_subfolders: r.get::<_, i64>(2)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(sort_subfolders(rows))
     }
 
     fn file_detail(&self, id: FileId) -> Result<FileDetail> {

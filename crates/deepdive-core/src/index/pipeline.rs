@@ -1031,6 +1031,9 @@ mod tests {
         fn stats(&self) -> anyhow::Result<crate::store::IndexStats> {
             self.inner.stats()
         }
+        fn subfolders(&self, root: RootId, parent: &str) -> anyhow::Result<Vec<crate::store::SubFolder>> {
+            self.inner.subfolders(root, parent)
+        }
         fn file_detail(&self, id: FileId) -> anyhow::Result<FileDetail> {
             self.inner.file_detail(id)
         }

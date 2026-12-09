@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use deepdive_core::model::{FileId, Root, RootId, Space, SpaceId};
 use deepdive_core::query::{Facet, FolderScope, MapCluster, MapRequest, Page, Query, SearchPage};
-use deepdive_core::store::{FileDetail, FolderAdded, IndexStats, Store};
+use deepdive_core::store::{FileDetail, FolderAdded, IndexStats, Store, SubFolder};
 
 pub enum Request {
     Search {
@@ -33,6 +33,12 @@ pub enum Request {
     /// Counts and sizes of the whole index (the statistics page; `gen` is its own counter).
     Stats {
         r#gen: u64,
+    },
+    /// The folders directly below `parent` of root `root` (the folder tree in the left column; `gen` is its own counter).
+    Subfolders {
+        r#gen: u64,
+        root: RootId,
+        parent: String,
     },
     Detail {
         id: FileId,
@@ -100,6 +106,12 @@ pub enum Reply {
     Stats {
         r#gen: u64,
         result: Result<IndexStats, String>,
+    },
+    Subfolders {
+        r#gen: u64,
+        root: RootId,
+        parent: String,
+        result: Result<Vec<SubFolder>, String>,
     },
     /// The details of file `id` (the id travels along, so a late answer can be told from the current one).
     Detail {
@@ -222,6 +234,7 @@ impl Engine {
             Request::Search { .. }
             | Request::Facet { .. }
             | Request::Stats { .. }
+            | Request::Subfolders { .. }
             | Request::SpaceCounts { .. }
             | Request::Detail { .. }
             | Request::MapClusters { .. } => &self.query_tx,
@@ -298,7 +311,7 @@ pub(crate) fn priority(r: &Request) -> u8 {
         Request::Search { .. } => 0,
         Request::Detail { .. } => 1,
         Request::Facet { .. } | Request::MapClusters { .. } => 2,
-        Request::SpaceCounts { .. } => 3,
+        Request::SpaceCounts { .. } | Request::Subfolders { .. } => 3,
         Request::Stats { .. } => 4,
         _ => 0,
     }
@@ -394,6 +407,12 @@ fn answer(store: &dyn Store, request: Request, out: &Out) {
         Request::Stats { r#gen } => out.send(Reply::Stats {
             r#gen,
             result: store.stats().map_err(err),
+        }),
+        Request::Subfolders { r#gen, root, parent } => out.send(Reply::Subfolders {
+            r#gen,
+            result: store.subfolders(root, &parent).map_err(err),
+            root,
+            parent,
         }),
         Request::Detail { id } => out.send(Reply::Detail {
             id,
@@ -520,6 +539,7 @@ fn admin(store: &dyn Store, request: Request, out: &Out) {
         Request::Search { .. }
         | Request::Facet { .. }
         | Request::Stats { .. }
+        | Request::Subfolders { .. }
         | Request::SpaceCounts { .. }
         | Request::Detail { .. }
         | Request::MapClusters { .. } => {

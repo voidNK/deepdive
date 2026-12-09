@@ -2084,6 +2084,107 @@ fn clicking_a_folder_selects_it() {
     assert!(h.get_by_label(&folder).accesskit_node().toggled() != Some(Toggled::True));
 }
 
+/// A space "Reisen" with one folder whose files lie in subfolders: `2024/Italien` (2), `2024` (1), `2023` (1)
+/// and one file at the top. Returns the root id.
+fn seed_tree(h: &mut Harness<'static, App>, dir: &Path) -> i64 {
+    let store = h.state().store().unwrap().clone();
+    let space = store.create_space("Reisen").unwrap();
+    let FolderAdded::NewRoot(root) = store.add_folder(space, dir).unwrap() else {
+        panic!("expected a new root");
+    };
+    let files: Vec<ScannedFile> = [
+        "top.jpg",
+        "2024/Italien/a.jpg",
+        "2024/Italien/b.jpg",
+        "2024/c.jpg",
+        "2023/d.jpg",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, rel)| ScannedFile {
+        rel_path: rel.to_string(),
+        name: rel.rsplit('/').next().unwrap().into(),
+        ext: "jpg".into(),
+        kind: FileKind::Image,
+        size: 100,
+        mtime: 1_700_000_000 + i as i64,
+    })
+    .collect();
+    store.upsert_scanned(root, &files).unwrap();
+    store.update_root_count(root).unwrap();
+    h.state_mut().refresh_library();
+    step_until(h, "five files", |h| h.query_by_label("Reisen (5)").is_some());
+    root
+}
+
+#[test]
+fn subfolders_open_in_the_tree_and_can_be_selected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Reisen");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    let root = seed_tree(&mut h, &dir);
+    let label = h.state().lib.roots[0].label.clone();
+    let space = h.state().lib.spaces[0].id;
+    h.state_mut().lib.open_space = Some(space);
+    // the folder gets an arrow once the index said it has subfolders; they show when it is opened
+    let folder_path = h.state().lib.roots[0].path.clone();
+    step_until(&mut h, "the folder's arrow", |h| {
+        h.query_by_role_and_label(Role::DisclosureTriangle, &folder_path)
+            .is_some()
+    });
+    assert!(h.query_by_label("2024 (3)").is_none(), "closed at first");
+    h.get_by_role_and_label(Role::DisclosureTriangle, &folder_path).click();
+    step_until(&mut h, "the first level", |h| {
+        h.query_by_label("2024 (3)").is_some() && h.query_by_label("2023 (1)").is_some()
+    });
+    h.get_by_role_and_label(Role::DisclosureTriangle, "2024").click();
+    step_until(&mut h, "the second level", |h| {
+        h.query_by_label("Italien (2)").is_some()
+    });
+    assert!(
+        h.query_by_role_and_label(Role::DisclosureTriangle, "2023").is_none(),
+        "no arrow without folders below"
+    );
+    h.get_by_label("Italien (2)").click();
+    step_until(&mut h, "the subfolder's files", |h| h.state().lib.total() == Some(2));
+    let (under, scope) = h.state().lib.form.folder.clone().unwrap();
+    assert_eq!(
+        (under, scope.root, scope.sub_path.as_str()),
+        (Some(space), root, "2024/Italien")
+    );
+    assert!(h.get_by_label("Italien (2)").accesskit_node().toggled() == Some(Toggled::True));
+    // neither the space nor its folder (both "Reisen (5)") is marked
+    assert!(
+        h.query_all_by_label(&format!("{label} (5)"))
+            .all(|n| n.accesskit_node().toggled() != Some(Toggled::True))
+    );
+}
+
+#[test]
+fn a_saved_search_on_a_subfolder_opens_the_tree_down_to_it() {
+    use deepdive_core::query::{FolderScope, Query};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Reisen");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    let root = seed_tree(&mut h, &dir);
+    let q = Query {
+        folder: Some(FolderScope::new(root, "2024/Italien")),
+        ..Query::default()
+    };
+    h.state_mut().lib.load_saved(&q);
+    step_until(&mut h, "the subfolder, shown and marked", |h| {
+        h.query_by_label("Italien (2)")
+            .is_some_and(|n| n.accesskit_node().toggled() == Some(Toggled::True))
+    });
+    assert_eq!(h.state().lib.total(), Some(2));
+    assert!(h.query_by_label("2023 (1)").is_some(), "its parents are open");
+    assert!(!h.state().lib.reveal_folder, "opened once, then the user decides");
+}
+
 #[test]
 fn the_same_folder_in_two_spaces_is_marked_only_under_the_clicked_one() {
     let tmp = tempfile::tempdir().unwrap();

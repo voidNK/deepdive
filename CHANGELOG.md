@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Folder tree: the folders of a space open into their subfolders (as found in the index, with file counts); every
+  subfolder can be selected for the search. A saved search on a subfolder opens the tree down to it.
+
 ## 0.1.0-rc.5 – 2026-12-09 (pre-release)
 
 - The macOS builds run on our own Mac; 0.1.0-rc.4 was not published because GitHub had no macOS machine free.

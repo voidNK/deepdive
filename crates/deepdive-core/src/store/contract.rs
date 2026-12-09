@@ -108,6 +108,7 @@ macro_rules! contract_test_list {
                 batch_of_500_is_one_transaction_and_fast,
                 delete_files_cascades_tags_keywords_thumbs,
                 stats_count_the_index,
+                subfolders_list_the_next_level_with_counts,
             ;
             query_cases:
                 empty_query_returns_all_sorted_by_taken_desc_nulls_last,
@@ -952,6 +953,52 @@ pub(crate) mod store_cases {
         assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
         assert!(s.pending_meta(1000, None).unwrap().is_empty());
     }
+    pub(crate) fn subfolders_list_the_next_level_with_counts(h: &dyn Harness) {
+        use crate::store::SubFolder;
+        let s = h.store();
+        let (r, _d) = root(h);
+        let (other, _e) = root(h);
+        let files = [
+            "a.jpg",
+            "2024/top.jpg",
+            "2024/Italien/x.jpg",
+            "2024/Italien/y.jpg",
+            "2024/Spanien/z.jpg",
+            "2023/b.jpg",
+            "Ärger/c.jpg",
+            "abc/d.jpg",
+        ];
+        s.upsert_scanned(r, &files.map(|f| sf(f, 1))).unwrap();
+        s.upsert_scanned(other, &[sf("2024/elsewhere/q.jpg", 1)]).unwrap();
+        let got = |parent: &str| -> Vec<(String, u64)> {
+            s.subfolders(r, parent)
+                .unwrap()
+                .into_iter()
+                .map(|SubFolder { name, files, .. }| (name, files))
+                .collect()
+        };
+        let v =
+            |list: &[(&str, u64)]| -> Vec<(String, u64)> { list.iter().map(|(n, c)| (n.to_string(), *c)).collect() };
+        // sorted by name without regard to case; counts include the folders further down
+        assert_eq!(got(""), v(&[("2023", 1), ("2024", 4), ("abc", 1), ("Ärger", 1)]));
+        assert_eq!(got("2024"), v(&[("Italien", 2), ("Spanien", 1)]));
+        // only "2024" has folders further down (the tree shows an arrow there)
+        let deeper: Vec<(String, bool)> = s
+            .subfolders(r, "")
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.name, f.has_subfolders))
+            .collect();
+        let expect = [("2023", false), ("2024", true), ("abc", false), ("Ärger", false)];
+        assert_eq!(deeper, expect.map(|(n, b)| (n.to_string(), b)));
+        assert_eq!(got("/2024/"), got("2024"));
+        assert!(got("2024/Italien").is_empty());
+        // a prefix of a name is not a folder; another root's folders do not show
+        assert!(got("20").is_empty());
+        assert!(got("2024/Ital").is_empty());
+        assert_eq!(s.subfolders(other, "2024").unwrap().len(), 1);
+    }
+
     pub(crate) fn stats_count_the_index(h: &dyn Harness) {
         use crate::store::IndexStats;
         let s = h.store();

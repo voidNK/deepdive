@@ -4,12 +4,13 @@ use chrono::{DateTime, Local};
 use deepdive_core::i18n::Catalog;
 use deepdive_core::model::{Root, RootId, RootStatus, Space, SpaceFolder, SpaceId};
 use deepdive_core::query::{Facet, FolderScope};
+use deepdive_core::store::SubFolder;
 use eframe::egui::{self, Color32, Sense, vec2};
 
 use super::filters;
 use crate::app::App;
 use crate::form::GpsMode;
-use crate::library::{Dialog, Library};
+use crate::library::{Dialog, Library, is_within};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let cat = app.cat;
@@ -157,6 +158,7 @@ fn folder_tooltip(cat: &Catalog, path: &str, root: &Root) -> String {
     )
 }
 
+/// A folder of a space; with an arrow that opens its subfolders when the index has some below it.
 fn folder_row(
     lib: &mut Library,
     cat: &Catalog,
@@ -165,9 +167,109 @@ fn folder_row(
     space: SpaceId,
     folder: &SpaceFolder,
 ) {
+    let has_subfolders = lib
+        .subfolders(folder.root_id, &folder.sub_path)
+        .is_some_and(|list| !list.is_empty());
+    if !has_subfolders {
+        folder_line(lib, cat, withheld, ui, space, folder, true);
+        return;
+    }
+    let id = ui.make_persistent_id(("folder", space, folder.root_id, folder.sub_path.as_str()));
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    reveal(lib, &mut state, space, folder.root_id, &folder.sub_path);
+    let name = lib.folder_label(folder);
+    let (arrow, _, _) = state
+        .show_header(ui, |ui| folder_line(lib, cat, withheld, ui, space, folder, false))
+        .body(|ui| subfolder_tree(lib, ui, space, folder.root_id, &folder.sub_path));
+    name_arrow(&arrow, &name);
+}
+
+/// Room for the arrow of an open-able row, so rows with and without one line up (the arrow takes the indent).
+fn arrow_room(ui: &egui::Ui) -> f32 {
+    ui.spacing().indent + ui.spacing().item_spacing.x
+}
+
+/// Names the arrow of an open-able row after the row (screen readers, tests), as egui does for its own headers.
+fn name_arrow(arrow: &egui::Response, name: &str) {
+    arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, name));
+}
+
+/// Opens the row of folder `path` when the selected folder lies below it and was set from outside the tree.
+fn reveal(
+    lib: &Library,
+    state: &mut egui::collapsing_header::CollapsingState,
+    space: SpaceId,
+    root: RootId,
+    path: &str,
+) {
+    if let (true, Some((Some(s), scope))) = (lib.reveal_folder, &lib.form.folder)
+        && *s == space
+        && scope.root == root
+        && scope.sub_path != path
+        && is_within(&scope.sub_path, path)
+    {
+        state.set_open(true);
+    }
+}
+
+/// The folders below `parent`, read from the index; each opens its own subfolders and can be selected.
+fn subfolder_tree(lib: &mut Library, ui: &mut egui::Ui, space: SpaceId, root: RootId, parent: &str) {
+    let Some(list) = lib.subfolders(root, parent).map(<[SubFolder]>::to_vec) else {
+        ui.weak("…");
+        return;
+    };
+    let room = arrow_room(ui);
+    for sub in list {
+        let path = if parent.is_empty() {
+            sub.name.clone()
+        } else {
+            format!("{parent}/{}", sub.name)
+        };
+        let scope = FolderScope::new(root, &path);
+        let selected = lib.form.folder.as_ref() == Some(&(Some(space), scope.clone()));
+        let text = with_count(&sub.name, Some(sub.files));
+        let line = |lib: &mut Library, ui: &mut egui::Ui| {
+            if selected {
+                lib.reveal_folder = false;
+            }
+            if ui.selectable_label(selected, text).clicked() {
+                lib.select_folder(space, scope);
+            }
+        };
+        if sub.has_subfolders {
+            let id = ui.make_persistent_id(("subfolder", space, root, path.as_str()));
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+            reveal(lib, &mut state, space, root, &path);
+            let (arrow, _, _) = state
+                .show_header(ui, |ui| line(lib, ui))
+                .body(|ui| subfolder_tree(lib, ui, space, root, &path));
+            name_arrow(&arrow, &sub.name);
+        } else {
+            ui.horizontal(|ui| {
+                ui.add_space(room);
+                line(lib, ui);
+            });
+        }
+    }
+}
+
+/// The row of a space's folder: status dot, name with count, the warning for files that seem gone, its menu.
+/// `pad`: leave room for the arrow other rows have.
+fn folder_line(
+    lib: &mut Library,
+    cat: &Catalog,
+    withheld: &[(RootId, u64)],
+    ui: &mut egui::Ui,
+    space: SpaceId,
+    folder: &SpaceFolder,
+    pad: bool,
+) {
     let root = lib.root(folder.root_id).cloned();
     let missing = withheld.iter().find(|(r, _)| *r == folder.root_id).map(|(_, n)| *n);
     ui.horizontal(|ui| {
+        if pad {
+            ui.add_space(arrow_room(ui));
+        }
         let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
         let color = root.as_ref().map_or(Color32::GRAY, |r| status_color(r.status, ui));
         ui.painter().circle_filled(rect.center(), 4.0, color);
@@ -182,6 +284,9 @@ fn folder_row(
         }
         let scope = FolderScope::new(folder.root_id, &folder.sub_path);
         let selected = lib.form.folder == Some((Some(space), scope.clone()));
+        if selected {
+            lib.reveal_folder = false;
+        }
         let mut label = ui.selectable_label(selected, text);
         if label.clicked() {
             lib.select_folder(space, scope);

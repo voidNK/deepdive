@@ -24,6 +24,7 @@ use super::{
     plan_add_folder, rel_under, root_label, status_from, status_str,
     transfer::{Row, TableSpec},
 };
+use super::{SubFolder, sort_subfolders, subfolder_prefix};
 use crate::config::{PgConfig, SslMode};
 use crate::extract::{EXTRACTOR_VERSION, IO_ERROR_PREFIX, VANISHED_ERROR};
 use crate::model::{Extracted, FileId, Root, RootId, RootStatus, Space, SpaceFolder, SpaceId, Thumb};
@@ -845,6 +846,27 @@ impl Store for PgStore {
 
     fn stats(&self) -> Result<IndexStats> {
         read::stats(self)
+    }
+
+    fn subfolders(&self, root: RootId, parent: &str) -> Result<Vec<SubFolder>> {
+        let prefix = subfolder_prefix(parent);
+        let rows = self.conn()?.query(
+            "SELECT substr(rest, 1, strpos(rest, '/') - 1) AS child, COUNT(*), \
+             bool_or(strpos(substr(rest, strpos(rest, '/') + 1), '/') > 1) FROM \
+             (SELECT substr(rel_path, length($2) + 1) AS rest FROM file \
+              WHERE root_id = $1 AND substr(rel_path, 1, length($2)) = $2) AS below \
+             WHERE strpos(rest, '/') > 1 GROUP BY child",
+            &[&root, &prefix],
+        )?;
+        Ok(sort_subfolders(
+            rows.iter()
+                .map(|r| SubFolder {
+                    name: r.get(0),
+                    files: r.get::<_, i64>(1) as u64,
+                    has_subfolders: r.get(2),
+                })
+                .collect(),
+        ))
     }
 
     fn file_detail(&self, id: FileId) -> Result<FileDetail> {

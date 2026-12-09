@@ -216,6 +216,38 @@ pub struct FileDetail {
     pub tags: Vec<RawTag>,
     pub error: Option<String>,
 }
+/// A folder below an indexed folder (see `Store::subfolders`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubFolder {
+    /// Its own name, without the path above it.
+    pub name: String,
+    /// Indexed files in it and in its subfolders.
+    pub files: u64,
+    /// It has folders below it that hold indexed files (the tree shows an arrow to open it).
+    pub has_subfolders: bool,
+}
+
+/// `parent` plus `/` (`""` for the root): what the `rel_path` of every file below it starts with.
+pub(crate) fn subfolder_prefix(parent: &str) -> String {
+    let parent = parent.trim_matches('/');
+    if parent.is_empty() {
+        String::new()
+    } else {
+        format!("{parent}/")
+    }
+}
+
+/// Sorts by name without regard to case (both databases sort the same).
+pub(crate) fn sort_subfolders(mut v: Vec<SubFolder>) -> Vec<SubFolder> {
+    v.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    v
+}
+
 /// Counts and sizes of the index, for the statistics page. A value that cannot be read is `None` (shown as a dash),
 /// never an error.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -300,6 +332,10 @@ pub trait Store: Send + Sync {
     fn requeue_thumbs_none(&self) -> Result<u64>;
     /// Counts and sizes of the whole index (all roots, offline ones included, except where noted on `IndexStats`).
     fn stats(&self) -> Result<IndexStats>;
+    /// The folders directly below `parent` in root `root` that hold indexed files (in them or further down), with the
+    /// number of those files, sorted by name (case ignored). `parent` is a sub-path like `FolderScope::sub_path`
+    /// (`""` = the root itself). Read from the index only; the media folders are never touched.
+    fn subfolders(&self, root: RootId, parent: &str) -> Result<Vec<SubFolder>>;
     fn file_detail(&self, id: FileId) -> Result<FileDetail>;
     fn update_root_count(&self, root: RootId) -> Result<()>;
 
