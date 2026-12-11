@@ -470,5 +470,6 @@
   "lightbox.previous": "Immagine precedente",
   "lightbox.next": "Immagine successiva",
   "lightbox.play": "Riproduci video",
-  "lightbox.preview_only": "Solo anteprima – originale non disponibile"
+  "lightbox.preview_only": "Solo anteprima – originale non disponibile",
+  "lightbox.unavailable": "Immagine non disponibile"
 }

@@ -470,5 +470,6 @@
   "lightbox.previous": "Предыдущее изображение",
   "lightbox.next": "Следующее изображение",
   "lightbox.play": "Воспроизвести видео",
-  "lightbox.preview_only": "Только превью – оригинал недоступен"
+  "lightbox.preview_only": "Только превью – оригинал недоступен",
+  "lightbox.unavailable": "Изображение недоступно"
 }

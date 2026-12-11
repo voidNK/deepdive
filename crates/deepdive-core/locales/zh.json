@@ -470,5 +470,6 @@
   "lightbox.previous": "上一个图片",
   "lightbox.next": "下一个图片",
   "lightbox.play": "打开视频",
-  "lightbox.preview_only": "仅预览 – 原图不可用"
+  "lightbox.preview_only": "仅预览 – 原图不可用",
+  "lightbox.unavailable": "图片不可用"
 }

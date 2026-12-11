@@ -470,5 +470,6 @@
   "lightbox.previous": "Imagem anterior",
   "lightbox.next": "Imagem seguinte",
   "lightbox.play": "Reproduzir vídeo",
-  "lightbox.preview_only": "Apenas pré-visualização – original indisponível"
+  "lightbox.preview_only": "Apenas pré-visualização – original indisponível",
+  "lightbox.unavailable": "Imagem indisponível"
 }

@@ -470,5 +470,6 @@
   "lightbox.previous": "Vorige afbeelding",
   "lightbox.next": "Volgende afbeelding",
   "lightbox.play": "Video afspelen",
-  "lightbox.preview_only": "Alleen voorbeeld – origineel niet beschikbaar"
+  "lightbox.preview_only": "Alleen voorbeeld – origineel niet beschikbaar",
+  "lightbox.unavailable": "Afbeelding niet beschikbaar"
 }

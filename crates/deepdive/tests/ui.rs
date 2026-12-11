@@ -1032,12 +1032,65 @@ mod lightbox {
         let dir = sample_dir(tmp.path());
         let mut h = harness_picking(tmp.path(), &dir);
         seed(&mut h, &dir);
+        seed_thumbnails(&mut h);
         std::fs::rename(&dir, tmp.path().join("Fotos-weg")).unwrap();
         open_at(&mut h, 0);
         let hint = "Preview only – original not available";
         step_until(&mut h, "the preview hint", |h| h.query_by_label(hint).is_some());
         wait_ms(&mut h, 500);
         assert!(h.query_by_label(hint).is_some(), "the hint stays");
+        assert!(h.query_by_label("Image not available").is_none());
+    }
+
+    #[test]
+    fn without_original_and_thumbnail_the_image_is_not_available() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir); // no thumbnails
+        std::fs::rename(&dir, tmp.path().join("Fotos-weg")).unwrap();
+        open_at(&mut h, 0);
+        step_until(&mut h, "the hint", |h| {
+            h.query_by_label("Image not available").is_some()
+        });
+        assert!(h.query_by_label("Preview only – original not available").is_none());
+    }
+
+    /// Stores a small thumbnail for every seeded file and waits until the hits know it.
+    fn seed_thumbnails(h: &mut Harness<'static, App>) {
+        let store = h.state().store().unwrap().clone();
+        // thumbnails are only made once the metadata is read
+        let read: Vec<_> = h
+            .state()
+            .lib
+            .results
+            .hits
+            .iter()
+            .map(|x| (x.id, Ok(Extracted::default())))
+            .collect();
+        store.save_extracted(&read).unwrap();
+        let pending = store.pending_thumbs(0, 100, None).unwrap();
+        assert!(!pending.is_empty());
+        let results: Vec<_> = pending
+            .iter()
+            .map(|p| deepdive_core::store::ThumbResult {
+                id: p.id,
+                size: p.size,
+                mtime: p.mtime,
+                thumb: Some(deepdive_core::model::Thumb {
+                    jpeg: deepdive_testkit::jpeg_image(32, 24),
+                    width: 32,
+                    height: 24,
+                    source: deepdive_core::model::ThumbSource::Decoded,
+                }),
+            })
+            .collect();
+        store.save_thumbs(&results).unwrap();
+        h.state_mut().refresh_library();
+        step_until(h, "hits with thumbnails", |h| {
+            let hits = &h.state().lib.results.hits;
+            !hits.is_empty() && hits.iter().all(|x| x.has_thumb)
+        });
     }
 }
 

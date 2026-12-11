@@ -470,5 +470,6 @@
   "lightbox.previous": "前の画像",
   "lightbox.next": "次の画像",
   "lightbox.play": "動画を再生",
-  "lightbox.preview_only": "サムネイルのみ – 元の画像は利用できません"
+  "lightbox.preview_only": "サムネイルのみ – 元の画像は利用できません",
+  "lightbox.unavailable": "画像は利用できません"
 }

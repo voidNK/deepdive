@@ -470,5 +470,6 @@
   "lightbox.previous": "Önceki görsel",
   "lightbox.next": "Sonraki görsel",
   "lightbox.play": "Videoyu oynat",
-  "lightbox.preview_only": "Yalnızca önizleme – orijinal kullanılamıyor"
+  "lightbox.preview_only": "Yalnızca önizleme – orijinal kullanılamıyor",
+  "lightbox.unavailable": "Görsel kullanılamıyor"
 }

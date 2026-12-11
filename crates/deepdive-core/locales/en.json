@@ -469,5 +469,6 @@
   "lightbox.previous": "Previous image",
   "lightbox.next": "Next image",
   "lightbox.play": "Play video",
-  "lightbox.preview_only": "Preview only – original not available"
+  "lightbox.preview_only": "Preview only – original not available",
+  "lightbox.unavailable": "Image not available"
 }

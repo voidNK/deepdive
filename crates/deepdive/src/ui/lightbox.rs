@@ -65,7 +65,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
     };
     let hit = app.lib.results.hits[index].clone();
-    let (shown_picture, full, preview_only) = picture(app, &hit);
+    let (shown_picture, full, hint) = picture(app, &hit);
     let cat = app.cat;
     let screen = ctx.content_rect();
     egui::Area::new(Id::unique("lightbox-layer"))
@@ -91,7 +91,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             if close_button(ui, close, cat.tr("lightbox.close")).clicked() {
                 app.lib.close_lightbox();
             }
-            footer_line(ui, &cat, footer, &app.lib, index, preview_only);
+            footer_line(ui, &cat, footer, &app.lib, index, hint);
         });
     if app.lib.lightbox.is_some() {
         ctx.data_mut(|d| d.insert_temp(state_id(), view));
@@ -144,24 +144,31 @@ fn page(lib: &mut Library, index: usize, delta: isize) -> Option<usize> {
 }
 
 /// What is shown for `hit`: the picture (`None`: nothing yet, or no thumbnail), whether it is the full image, and
-/// whether only the preview can be shown because the full image is unavailable.
-fn picture(app: &mut App, hit: &Hit) -> (Option<Picture>, bool, bool) {
+/// the catalog key of the hint when the full image is unavailable: only the preview, or (without a thumbnail) no
+/// image at all.
+fn picture(app: &mut App, hit: &Hit) -> (Option<Picture>, bool, Option<&'static str>) {
     let full = match hit.kind {
         FileKind::Image => app.viewer.full(hit.id),
         // a video shows its still; the viewer is never asked for it
         FileKind::Video => Full::Loading,
     };
     match full {
-        Full::Ready(picture) => (Some(picture), true, false),
+        Full::Ready(picture) => (Some(picture), true, None),
         other => {
-            let thumb = match app.gallery.thumb(hit) {
+            let thumb = app.gallery.thumb(hit);
+            let hint = match (&other, &thumb) {
+                (Full::Unavailable, Thumb::Missing) => Some("lightbox.unavailable"),
+                (Full::Unavailable, _) => Some("lightbox.preview_only"),
+                _ => None,
+            };
+            let thumb = match thumb {
                 Thumb::Ready(texture) => Some(Picture {
                     full: texture,
                     screen: None,
                 }),
                 Thumb::Loading | Thumb::Missing => None,
             };
-            (thumb, false, matches!(other, Full::Unavailable))
+            (thumb, false, hint)
         }
     }
 }
@@ -297,9 +304,9 @@ fn close_button(ui: &mut Ui, rect: Rect, label: &str) -> Response {
     response.on_hover_text(label)
 }
 
-/// Name, position ("12 / 5,000") and date taken; on the right the hint when only the preview can be shown and the
+/// Name, position ("12 / 5,000") and date taken; on the right the hint when the original cannot be shown and the
 /// library's message (e.g. why the play button could not open a video: the left column is behind the backdrop).
-fn footer_line(ui: &mut Ui, cat: &Catalog, rect: Rect, lib: &Library, index: usize, preview_only: bool) {
+fn footer_line(ui: &mut Ui, cat: &Catalog, rect: Rect, lib: &Library, index: usize, hint: Option<&str>) {
     let hit = &lib.results.hits[index];
     let sep = cat.tr("num.thousands_sep");
     let position = cat.trf(
@@ -332,8 +339,8 @@ fn footer_line(ui: &mut Ui, cat: &Catalog, rect: Rect, lib: &Library, index: usi
             .max_rect(inner)
             .layout(Layout::right_to_left(Align::Center)),
         |ui| {
-            if preview_only {
-                label(ui, RichText::new(cat.tr("lightbox.preview_only")).color(WEAK));
+            if let Some(key) = hint {
+                label(ui, RichText::new(cat.tr(key)).color(WEAK));
                 ui.add_space(16.0);
             }
             if let Some(status) = &lib.status {

@@ -469,5 +469,6 @@
   "lightbox.previous": "Vorheriges Bild",
   "lightbox.next": "Nächstes Bild",
   "lightbox.play": "Video abspielen",
-  "lightbox.preview_only": "Nur Vorschau – Original nicht verfügbar"
+  "lightbox.preview_only": "Nur Vorschau – Original nicht verfügbar",
+  "lightbox.unavailable": "Bild nicht verfügbar"
 }

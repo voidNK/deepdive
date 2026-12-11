@@ -470,5 +470,6 @@
   "lightbox.previous": "Poprzedni obraz",
   "lightbox.next": "Następny obraz",
   "lightbox.play": "Odtwórz wideo",
-  "lightbox.preview_only": "Tylko podgląd – oryginał niedostępny"
+  "lightbox.preview_only": "Tylko podgląd – oryginał niedostępny",
+  "lightbox.unavailable": "Obraz niedostępny"
 }
