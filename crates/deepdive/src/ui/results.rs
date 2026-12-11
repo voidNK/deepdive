@@ -124,6 +124,10 @@ fn empty_hint(lib: &mut Library, cat: &Catalog, ui: &mut Ui) -> bool {
 /// Moves the selection with the arrow keys (not while a text field has the keyboard). `cols` is the number of
 /// tiles per row, 1 in the list.
 fn arrow_keys(ui: &Ui, lib: &mut Library, cols: usize) {
+    // The open lightbox pages with the arrows itself.
+    if lib.lightbox.is_some() {
+        return;
+    }
     // Only when no widget (text field, slider, combo box) has the keyboard.
     if ui.memory(|m| m.focused().is_some()) {
         return;
@@ -152,12 +156,17 @@ fn arrow_keys(ui: &Ui, lib: &mut Library, cols: usize) {
     }
 }
 
+/// A date as the results show it: `2024-05-17 14:03`.
+pub(super) fn short_date(taken_at: &str) -> String {
+    taken_at.replace('T', " ").chars().take(16).collect()
+}
+
 fn select(lib: &mut Library, id: FileId, response: &Response) {
     if response.clicked() || response.double_clicked() {
         lib.selected = Some(id);
     }
     if response.double_clicked() {
-        lib.request_open(id);
+        lib.open_lightbox(id);
     }
 }
 
@@ -276,7 +285,7 @@ fn video_badge(painter: &egui::Painter, image_rect: Rect) {
 }
 
 /// The symbol of a file without thumbnail: a landscape for photos, a film frame with a triangle for videos.
-fn placeholder(painter: &egui::Painter, rect: Rect, kind: FileKind, color: Color32) {
+pub(super) fn placeholder(painter: &egui::Painter, rect: Rect, kind: FileKind, color: Color32) {
     let c = rect.center();
     let u = rect.width().min(rect.height()) * 0.18;
     let stroke = Stroke::new(2.0, color);
@@ -373,10 +382,7 @@ fn list(ui: &mut Ui, lib: &mut Library, cat: &Catalog) {
                 end_seen = end_seen.max(idx + 1);
                 let hit = &lib.results.hits[idx];
                 row.set_selected(highlight_rows == Some(hit.id));
-                let date = hit
-                    .taken_at
-                    .as_deref()
-                    .map(|s| s.replace('T', " ").chars().take(16).collect::<String>());
+                let date = hit.taken_at.as_deref().map(short_date);
                 let camera = super::details::camera(hit.make.clone(), hit.model.clone()).unwrap_or_default();
                 let kind = match hit.kind {
                     FileKind::Image => "filter.photos",
@@ -400,9 +406,10 @@ fn list(ui: &mut Ui, lib: &mut Library, cat: &Catalog) {
             });
         });
     for (hit, double) in chosen {
-        lib.selected = Some(hit.id);
         if double {
-            lib.request_open(hit.id);
+            lib.open_lightbox(hit.id);
+        } else {
+            lib.selected = Some(hit.id);
         }
     }
     if let Some(f) = sort_click {

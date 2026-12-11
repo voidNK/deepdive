@@ -464,5 +464,11 @@
   "conn.err.auth": "Accesso rifiutato: nome utente, password o chiave errati.",
   "conn.err.forbidden": "Accesso negato: la chiave è valida ma non ha l'autorizzazione necessaria.",
   "conn.err.tls": "Crittografia non riuscita: impossibile verificare il certificato del server (i certificati autofirmati non sono accettati) oppure il server non offre la crittografia scelta. Dettagli: {error}",
-  "conn.err.other": "Verifica non riuscita: {error}"
+  "conn.err.other": "Verifica non riuscita: {error}",
+  "lightbox.close": "Chiudi",
+  "lightbox.position": "{pos} / {total}",
+  "lightbox.previous": "Immagine precedente",
+  "lightbox.next": "Immagine successiva",
+  "lightbox.play": "Riproduci video",
+  "lightbox.preview_only": "Solo anteprima – originale non disponibile"
 }

@@ -463,5 +463,11 @@
   "conn.err.auth": "Login rejected: user name, password or key is wrong.",
   "conn.err.forbidden": "Access denied: the key is valid but lacks the permission.",
   "conn.err.tls": "Encryption failed: the server's certificate could not be verified (self-signed certificates are not accepted), or the server does not offer the chosen encryption. Details: {error}",
-  "conn.err.other": "Check failed: {error}"
+  "conn.err.other": "Check failed: {error}",
+  "lightbox.close": "Close",
+  "lightbox.position": "{pos} / {total}",
+  "lightbox.previous": "Previous image",
+  "lightbox.next": "Next image",
+  "lightbox.play": "Play video",
+  "lightbox.preview_only": "Preview only – original not available"
 }

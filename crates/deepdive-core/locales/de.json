@@ -463,5 +463,11 @@
   "conn.err.auth": "Anmeldung abgelehnt: Benutzername, Passwort oder Schlüssel ist falsch.",
   "conn.err.forbidden": "Zugriff verweigert: Der Schlüssel ist gültig, hat aber nicht die nötige Berechtigung.",
   "conn.err.tls": "Verschlüsselung fehlgeschlagen: Das Zertifikat des Servers konnte nicht geprüft werden (selbst signierte Zertifikate werden nicht angenommen), oder der Server bietet die gewählte Verschlüsselung nicht an. Details: {error}",
-  "conn.err.other": "Prüfung fehlgeschlagen: {error}"
+  "conn.err.other": "Prüfung fehlgeschlagen: {error}",
+  "lightbox.close": "Schließen",
+  "lightbox.position": "{pos} / {total}",
+  "lightbox.previous": "Vorheriges Bild",
+  "lightbox.next": "Nächstes Bild",
+  "lightbox.play": "Video abspielen",
+  "lightbox.preview_only": "Nur Vorschau – Original nicht verfügbar"
 }

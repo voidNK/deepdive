@@ -143,9 +143,12 @@ impl Viewer {
 
     /// The files to show, the current one first (at most [`MAX_WANTED`]). Everything else leaves the cache and the
     /// queue; a result that is still on its way for such a file is dropped.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn want(&mut self, ids: &[FileId]) {
-        self.wanted = ids.iter().copied().take(MAX_WANTED).collect();
+        let ids = &ids[..ids.len().min(MAX_WANTED)];
+        if self.wanted == ids {
+            return; // asked for every frame: nothing changed, the thread is not woken
+        }
+        self.wanted = ids.to_vec();
         let wanted = &self.wanted;
         self.textures.retain(|id, _| wanted.contains(id));
         self.unavailable.retain(|id| wanted.contains(id));
@@ -192,7 +195,6 @@ impl Viewer {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn full(&self, id: FileId) -> Full {
         if let Some(texture) = self.textures.get(&id) {
             Full::Ready(texture.clone())

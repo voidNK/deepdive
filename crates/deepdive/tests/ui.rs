@@ -704,8 +704,9 @@ fn open_is_disabled_for_offline_root() {
     );
 }
 
+/// `request_open` (the "Open" button and the play button of a video) opens the file in the system's program.
 #[test]
-fn double_click_opens_the_file() {
+fn request_open_opens_the_file_externally() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = sample_dir(tmp.path());
     let mut h = harness_picking(tmp.path(), &dir);
@@ -736,6 +737,219 @@ fn launcher_errors_come_back_as_a_message() {
     h.get_by_role_and_label(Role::Button, "Open").click();
     step_until(&mut h, "the message", |h| h.state().lib.status.is_some());
     assert_eq!(h.state().lib.status.as_ref().unwrap().text, "Action failed: no program");
+}
+
+// ---- lightbox ---------------------------------------------------------------------------------------------------
+
+mod lightbox {
+    use super::*;
+    use eframe::egui::Key;
+
+    /// Two clicks in one frame, so egui counts the second one as a double click (`Node::click` takes three frames
+    /// of 0.25 s each, too slow for a double click).
+    fn double_click(h: &mut Harness<'static, App>, label: &str) {
+        let pos = h.get_by_role_and_label(Role::Button, label).rect().center();
+        let input = h.input_mut();
+        input.events.push(eframe::egui::Event::PointerMoved(pos));
+        for pressed in [true, false, true, false] {
+            input.events.push(eframe::egui::Event::PointerButton {
+                pos,
+                button: eframe::egui::PointerButton::Primary,
+                pressed,
+                modifiers: eframe::egui::Modifiers::NONE,
+            });
+        }
+        h.run();
+    }
+
+    fn key(h: &mut Harness<'static, App>, key: Key) {
+        h.key_press(key);
+        h.run();
+    }
+
+    fn id_at(h: &Harness<'static, App>, index: usize) -> i64 {
+        h.state().lib.results.hits[index].id
+    }
+
+    fn id_of(h: &Harness<'static, App>, name: &str) -> i64 {
+        h.state().lib.results.hits.iter().find(|x| x.name == name).unwrap().id
+    }
+
+    /// The sample folder seeded, the lightbox open on the hit at `index`.
+    fn open_at(h: &mut Harness<'static, App>, index: usize) {
+        let id = id_at(h, index);
+        h.state_mut().lib.open_lightbox(id);
+        h.run();
+    }
+
+    #[test]
+    fn double_click_opens_the_lightbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        let launcher = seed_with_camera(&mut h, &dir);
+        assert_eq!(id_at(&h, 1), id_of(&h, "bild1.jpg"), "bild1.jpg is the middle hit");
+        double_click(&mut h, "bild1.jpg");
+        assert!(h.query_by_label("2 / 3").is_some(), "the position is shown");
+        assert!(h.query_by_role_and_label(Role::Button, "Close").is_some());
+        assert_eq!(h.state().lib.lightbox, Some(id_of(&h, "bild1.jpg")));
+        h.run();
+        assert!(launcher.calls().is_empty(), "nothing is opened externally");
+    }
+
+    #[test]
+    fn arrows_page_in_the_lightbox_and_move_the_selection_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        assert!(h.query_by_label("1 / 3").is_some());
+        key(&mut h, Key::ArrowRight);
+        assert!(h.query_by_label("2 / 3").is_some());
+        let second = h.state().lib.results.hits[1].name.clone();
+        assert_eq!(
+            h.state().lib.selected_hit().map(|x| x.name.clone()),
+            Some(second),
+            "the selection moved once, not twice"
+        );
+        key(&mut h, Key::ArrowRight);
+        key(&mut h, Key::ArrowRight);
+        assert!(h.query_by_label("3 / 3").is_some(), "stops at the end");
+        key(&mut h, Key::ArrowLeft);
+        assert!(h.query_by_label("2 / 3").is_some());
+    }
+
+    #[test]
+    fn clicking_beside_the_image_pages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        h.get_by_role_and_label(Role::Button, "Next image").click();
+        h.run();
+        assert!(h.query_by_label("2 / 3").is_some());
+        h.get_by_role_and_label(Role::Button, "Previous image").click();
+        h.run();
+        assert!(h.query_by_label("1 / 3").is_some());
+    }
+
+    #[test]
+    fn escape_closes_the_lightbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        key(&mut h, Key::ArrowRight);
+        let shown = id_at(&h, 1);
+        key(&mut h, Key::Escape);
+        assert!(h.query_by_role_and_label(Role::Button, "Close").is_none());
+        assert_eq!(h.state().lib.lightbox, None);
+        assert_eq!(h.state().lib.selected, Some(shown), "the last shown hit stays selected");
+    }
+
+    #[test]
+    fn a_new_search_that_drops_the_file_closes_the_lightbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        h.get_by_label("+ more filters …").click();
+        h.run();
+        let id = id_of(&h, "bild1.jpg");
+        h.state_mut().lib.open_lightbox(id);
+        h.run();
+        type_into(&mut h, "Text", "bild0");
+        step_until(&mut h, "the new results", |h| h.query_by_label("Hits: 1").is_some());
+        h.run();
+        assert_eq!(h.state().lib.lightbox, None);
+        assert!(h.query_by_role_and_label(Role::Button, "Close").is_none());
+    }
+
+    #[test]
+    fn paging_past_the_loaded_hits_loads_more() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed_many(&mut h, &dir, 1000);
+        step_until(&mut h, "the first page", |h| h.query_by_label("Hits: 1,000").is_some());
+        h.run();
+        assert_eq!(loaded(&h), 200);
+        open_at(&mut h, 199);
+        assert!(h.query_by_label("200 / 1,000").is_some());
+        // the results scroll to the end (animated, many frames), which asks for the next page
+        h.key_press(Key::ArrowRight);
+        step_until(&mut h, "the next page", |h| loaded(h) > 200);
+        assert!(
+            h.query_by_label("200 / 1,000").is_some(),
+            "still on the last loaded hit"
+        );
+        h.key_press(Key::ArrowRight);
+        step_until(&mut h, "paging goes on", |h| h.query_by_label("201 / 1,000").is_some());
+    }
+
+    #[test]
+    fn video_play_opens_the_external_player() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Videos");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = harness_picking(tmp.path(), &dir);
+        let store = h.state().store().unwrap().clone();
+        let space = store.create_space("Filme").unwrap();
+        let FolderAdded::NewRoot(root) = store.add_folder(space, &dir).unwrap() else {
+            panic!("expected a new root");
+        };
+        let clip = ScannedFile {
+            rel_path: "clip.mov".into(),
+            name: "clip.mov".into(),
+            ext: "mov".into(),
+            kind: FileKind::Video,
+            size: 100,
+            mtime: 1_700_000_000,
+        };
+        store.upsert_scanned(root, &[clip]).unwrap();
+        store.update_root_count(root).unwrap();
+        h.state_mut().refresh_library();
+        step_until(&mut h, "the clip", |h| h.query_by_label("Hits: 1").is_some());
+        let launcher = Arc::new(RecordingLauncher::default());
+        h.state_mut().set_launcher(launcher.clone());
+        open_at(&mut h, 0);
+        h.get_by_role_and_label(Role::Button, "Play video").click();
+        step_until(&mut h, "the launcher call", |_| !launcher.calls().is_empty());
+        assert_eq!(launcher.calls(), [("open", dir.join("clip.mov"))]);
+        // offline: nothing is launched, and the reason shows in the lightbox (the left column is behind it)
+        store.set_root_status(root, RootStatus::Offline, None).unwrap();
+        h.state_mut().refresh_library();
+        step_until(&mut h, "the offline root", |h| {
+            h.state()
+                .lib
+                .root(root)
+                .is_some_and(|r| r.status == RootStatus::Offline)
+        });
+        h.get_by_role_and_label(Role::Button, "Play video").click();
+        // the footer is the bottom 44 points of the 900 high window
+        step_until(&mut h, "the notice in the footer", |h| {
+            h.query_all_by_label("Folder not reachable")
+                .any(|n| n.rect().min.y > 850.0)
+        });
+        assert_eq!(launcher.calls().len(), 1);
+    }
+
+    #[test]
+    fn offline_folder_shows_the_preview_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        std::fs::rename(&dir, tmp.path().join("Fotos-weg")).unwrap();
+        open_at(&mut h, 0);
+        let hint = "Preview only – original not available";
+        step_until(&mut h, "the preview hint", |h| h.query_by_label(hint).is_some());
+        wait_ms(&mut h, 500);
+        assert!(h.query_by_label(hint).is_some(), "the hint stays");
+    }
 }
 
 // ---- settings ---------------------------------------------------------------------------------------------------

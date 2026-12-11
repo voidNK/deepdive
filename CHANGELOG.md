@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Lightbox: a double click opens a picture large; the arrow keys or a click beside the picture page through the hits,
+  the mouse wheel zooms in at the mouse pointer; videos start in the default program via the play symbol.
+
 ## 0.1.0-rc.7 – 2026-12-11 (pre-release)
 
 - The settings button shows a proper gear again: its teeth were hidden inside the ring, so it looked like a plain

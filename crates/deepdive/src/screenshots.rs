@@ -36,13 +36,14 @@ impl Scene {
 
 /// The scenes of the manual, each in light and dark.
 pub fn scenes() -> Vec<Scene> {
-    let setups: [(&str, Setup); 6] = [
+    let setups: [(&str, Setup); 7] = [
         ("grid", |app| app.view = View::Grid),
         ("list", |app| app.view = View::List),
         ("map", |app| app.view = View::Map),
         ("details", select_rich_file),
         ("filters", open_filters),
         ("settings", |app| app.view = View::Settings),
+        ("lightbox", open_lightbox),
     ];
     setups
         .into_iter()
@@ -82,10 +83,21 @@ fn open_filters(app: &mut App) {
     form.taken_from = chrono::NaiveDate::from_ymd_opt(2021, 1, 1);
 }
 
+/// Shows the first photo in the lightbox (the demo has no full-size images: its thumbnail and the hint).
+fn open_lightbox(app: &mut App) {
+    app.view = View::Grid;
+    let hits = &app.lib.results.hits;
+    let photo = hits.iter().find(|h| h.kind == deepdive_core::model::FileKind::Image);
+    if let Some(id) = photo.or(hits.first()).map(|h| h.id) {
+        app.lib.open_lightbox(id);
+    }
+}
+
 /// Back to the plain library view before the next scene sets itself up.
 fn reset(app: &mut App) {
     app.view = View::Grid;
     app.lib.selected = None;
+    app.lib.close_lightbox();
     app.lib.show_more_filters = false;
     app.lib.reset_form();
     app.raw_open = false;
@@ -298,7 +310,7 @@ mod tests {
         let files: HashSet<String> = scenes.iter().map(|s| s.file()).collect();
         assert_eq!(files.len(), scenes.len(), "every scene and theme has its own file");
         let names: HashSet<&str> = scenes.iter().map(|s| s.name).collect();
-        for expected in ["grid", "list", "map", "details", "filters", "settings"] {
+        for expected in ["grid", "list", "map", "details", "filters", "settings", "lightbox"] {
             assert!(names.contains(expected), "scene {expected}");
         }
         for name in names {
@@ -312,6 +324,7 @@ mod tests {
         }
         assert!(files.contains("grid-dark.png") && files.contains("map-light.png"));
         assert!(files.contains("details-dark.png") && files.contains("filters-light.png"));
+        assert!(files.contains("lightbox-light.png") && files.contains("lightbox-dark.png"));
     }
 
     #[test]

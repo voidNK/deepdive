@@ -464,5 +464,11 @@
   "conn.err.auth": "Aanmelden geweigerd: gebruikersnaam, wachtwoord of sleutel is onjuist.",
   "conn.err.forbidden": "Toegang geweigerd: de sleutel is geldig maar heeft niet de benodigde rechten.",
   "conn.err.tls": "Versleuteling mislukt: het certificaat van de server kon niet worden gecontroleerd (zelfondertekende certificaten worden niet geaccepteerd), of de server biedt de gekozen versleuteling niet aan. Details: {error}",
-  "conn.err.other": "Controle mislukt: {error}"
+  "conn.err.other": "Controle mislukt: {error}",
+  "lightbox.close": "Sluiten",
+  "lightbox.position": "{pos} / {total}",
+  "lightbox.previous": "Vorige afbeelding",
+  "lightbox.next": "Volgende afbeelding",
+  "lightbox.play": "Video afspelen",
+  "lightbox.preview_only": "Alleen voorbeeld – origineel niet beschikbaar"
 }

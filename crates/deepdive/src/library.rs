@@ -102,8 +102,10 @@ pub struct Library {
     pub visible_rows: std::ops::Range<usize>,
     /// The list of spaces arrived (before that, "no spaces" is not known).
     pub spaces_known: bool,
-    /// The file the user asked to open (double click); the details code takes it.
+    /// The file the user asked to open in the system's program ("Open", the play button); the app takes it.
     pub open_request: Option<FileId>,
+    /// The file the lightbox shows; None while it is closed.
+    pub lightbox: Option<FileId>,
     /// The details of the selected file, once the index answered.
     pub detail: Option<FileDetail>,
     /// Why the details of the selected file could not be loaded.
@@ -261,6 +263,7 @@ impl Library {
             visible_rows: 0..0,
             spaces_known: false,
             open_request: None,
+            lightbox: None,
             detail: None,
             detail_error: None,
             detail_for: None,
@@ -331,6 +334,7 @@ impl Library {
         self.detail_error = None;
         self.detail_for = None;
         self.open_request = None;
+        self.lightbox = None;
         self.open_space = None;
         self.scroll_to = None;
         self.spaces.clear();
@@ -626,9 +630,35 @@ impl Library {
         }
     }
 
-    /// Hook for opening a file (double click); the app takes `open_request` and opens the file.
+    /// Opens a file in the system's program; the app takes `open_request` and opens the file.
     pub fn request_open(&mut self, id: FileId) {
         self.open_request = Some(id);
+    }
+
+    /// Shows `id` in the lightbox (double click on a hit); it becomes the selection as well.
+    pub fn open_lightbox(&mut self, id: FileId) {
+        self.selected = Some(id);
+        self.lightbox = Some(id);
+    }
+
+    pub fn close_lightbox(&mut self) {
+        self.lightbox = None;
+    }
+
+    /// The files the lightbox wants at full size: the shown image, the next and the previous one (images only).
+    /// Empty while it is closed.
+    pub fn lightbox_wanted(&self) -> Vec<FileId> {
+        let Some(index) = self.lightbox.and_then(|id| self.results.index_of(id)) else {
+            return Vec::new();
+        };
+        let hits = &self.results.hits;
+        [Some(index), index.checked_add(1), index.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| hits.get(i))
+            .filter(|h| h.kind == deepdive_core::model::FileKind::Image)
+            .map(|h| h.id)
+            .collect()
     }
 
     /// Number of hits of the last accepted search, `None` before the first one.
@@ -739,7 +769,10 @@ impl Library {
     fn handle(&mut self, reply: Reply, cat: &Catalog, now: Instant) {
         match reply {
             reply @ Reply::Search { .. } => {
-                self.results.apply(reply);
+                // new hits: the lightbox closes when its file is not among them any more
+                if self.results.apply(reply) && self.lightbox.is_some_and(|id| self.results.index_of(id).is_none()) {
+                    self.lightbox = None;
+                }
             }
             Reply::Facet { r#gen, facet, result } if engine::accept(self.gen_no, r#gen) => {
                 if let Ok(values) = result {
@@ -1521,6 +1554,41 @@ mod tests {
 
     fn library() -> Library {
         Library::new(Arc::new(crate::picker::FixedPicker::default()), Arc::new(|| {}))
+    }
+
+    #[test]
+    fn lightbox_wants_the_shown_image_and_its_neighbours_only() {
+        use deepdive_core::model::FileKind;
+        let mut lib = library();
+        lib.results.hits = (0..5)
+            .map(|i| deepdive_core::query::Hit {
+                id: i,
+                name: format!("f{i}"),
+                rel_path: format!("f{i}"),
+                root_id: 1,
+                kind: if i == 3 { FileKind::Video } else { FileKind::Image },
+                taken_at: None,
+                make: None,
+                model: None,
+                lat: None,
+                lon: None,
+                has_thumb: false,
+            })
+            .collect();
+        assert!(lib.lightbox_wanted().is_empty(), "closed: nothing");
+        lib.open_lightbox(2);
+        assert_eq!(lib.selected, Some(2), "opening selects");
+        assert_eq!(lib.lightbox_wanted(), [2, 1], "the video neighbour is left out");
+        lib.open_lightbox(0);
+        assert_eq!(lib.lightbox_wanted(), [0, 1]);
+        lib.open_lightbox(1);
+        assert_eq!(
+            lib.lightbox_wanted(),
+            [1, 2, 0],
+            "current first, then next and previous"
+        );
+        lib.close_lightbox();
+        assert!(lib.lightbox_wanted().is_empty());
     }
 
     fn space(id: SpaceId, folders: &[(RootId, &str)]) -> Space {

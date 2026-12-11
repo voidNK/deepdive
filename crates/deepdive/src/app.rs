@@ -1092,6 +1092,8 @@ impl App {
                 .sync_tiles(&self.cfg, &self.dirs.data_dir, &self.tile_fetch, ui.ctx());
         }
         self.gallery.pump(ui.ctx(), self.lib.results.gen_no);
+        // full-size images only while the lightbox is open: the shown one and its neighbours
+        self.viewer.want(&self.lib.lightbox_wanted());
         self.viewer.pump(ui.ctx());
         self.poll_cjk(ui.ctx());
         self.poll_actions();

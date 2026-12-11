@@ -464,5 +464,11 @@
   "conn.err.auth": "Logowanie odrzucone: nieprawidłowa nazwa użytkownika, hasło lub klucz.",
   "conn.err.forbidden": "Odmowa dostępu: klucz jest prawidłowy, ale nie ma wymaganych uprawnień.",
   "conn.err.tls": "Szyfrowanie nie powiodło się: nie można zweryfikować certyfikatu serwera (certyfikaty z podpisem własnym nie są akceptowane) lub serwer nie oferuje wybranego szyfrowania. Szczegóły: {error}",
-  "conn.err.other": "Sprawdzenie nie powiodło się: {error}"
+  "conn.err.other": "Sprawdzenie nie powiodło się: {error}",
+  "lightbox.close": "Zamknij",
+  "lightbox.position": "{pos} / {total}",
+  "lightbox.previous": "Poprzedni obraz",
+  "lightbox.next": "Następny obraz",
+  "lightbox.play": "Odtwórz wideo",
+  "lightbox.preview_only": "Tylko podgląd – oryginał niedostępny"
 }

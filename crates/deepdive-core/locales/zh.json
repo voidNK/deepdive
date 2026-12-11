@@ -464,5 +464,11 @@
   "conn.err.auth": "登录被拒绝：用户名、密码或密钥错误。",
   "conn.err.forbidden": "访问被拒绝：密钥有效，但没有所需的权限。",
   "conn.err.tls": "加密失败：无法验证服务器的证书 (不接受自签名证书)，或服务器不支持所选的加密方式。详情：{error}",
-  "conn.err.other": "检查失败：{error}"
+  "conn.err.other": "检查失败：{error}",
+  "lightbox.close": "关闭",
+  "lightbox.position": "{pos} / {total}",
+  "lightbox.previous": "上一个图片",
+  "lightbox.next": "下一个图片",
+  "lightbox.play": "打开视频",
+  "lightbox.preview_only": "仅预览 – 原图不可用"
 }

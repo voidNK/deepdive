@@ -464,5 +464,11 @@
   "conn.err.auth": "Inicio de sesión rechazado: el nombre de usuario, la contraseña o la clave son incorrectos.",
   "conn.err.forbidden": "Acceso denegado: la clave es válida pero no tiene el permiso necesario.",
   "conn.err.tls": "Error de cifrado: no se pudo verificar el certificado del servidor (no se aceptan certificados autofirmados) o el servidor no ofrece el cifrado elegido. Detalles: {error}",
-  "conn.err.other": "La comprobación falló: {error}"
+  "conn.err.other": "La comprobación falló: {error}",
+  "lightbox.close": "Cerrar",
+  "lightbox.position": "{pos} / {total}",
+  "lightbox.previous": "Imagen anterior",
+  "lightbox.next": "Imagen siguiente",
+  "lightbox.play": "Reproducir vídeo",
+  "lightbox.preview_only": "Solo vista previa – original no disponible"
 }

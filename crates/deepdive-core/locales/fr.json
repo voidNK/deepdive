@@ -464,5 +464,11 @@
   "conn.err.auth": "Connexion refusée : nom d'utilisateur, mot de passe ou clé incorrect.",
   "conn.err.forbidden": "Accès refusé : la clé est valide mais n'a pas l'autorisation nécessaire.",
   "conn.err.tls": "Échec du chiffrement : le certificat du serveur n'a pas pu être vérifié (les certificats auto-signés ne sont pas acceptés), ou le serveur ne propose pas le chiffrement choisi. Détails : {error}",
-  "conn.err.other": "Échec de la vérification : {error}"
+  "conn.err.other": "Échec de la vérification : {error}",
+  "lightbox.close": "Fermer",
+  "lightbox.position": "{pos} / {total}",
+  "lightbox.previous": "Image précédente",
+  "lightbox.next": "Image suivante",
+  "lightbox.play": "Lire la vidéo",
+  "lightbox.preview_only": "Aperçu uniquement – original indisponible"
 }

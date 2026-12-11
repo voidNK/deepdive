@@ -52,6 +52,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if matches!(app.state, StoreState::Ready(_)) {
         dialogs::show(app, ui.ctx());
     }
+    if matches!(app.state, StoreState::Ready(_)) {
+        lightbox::show(app, ui.ctx());
+    }
 }
 
 /// Layout "Bibliothek": top bar, collapsible left and right columns, results in the centre.

@@ -464,5 +464,11 @@
   "conn.err.auth": "ログインが拒否されました: ユーザー名、パスワード、またはキーが間違っています。",
   "conn.err.forbidden": "アクセスが拒否されました: キーは有効ですが、必要な権限がありません。",
   "conn.err.tls": "暗号化に失敗しました: サーバーの証明書を検証できませんでした (自己署名証明書は受け付けません)。または、サーバーが選択した暗号化に対応していません。詳細: {error}",
-  "conn.err.other": "確認に失敗しました: {error}"
+  "conn.err.other": "確認に失敗しました: {error}",
+  "lightbox.close": "閉じる",
+  "lightbox.position": "{pos} / {total}",
+  "lightbox.previous": "前の画像",
+  "lightbox.next": "次の画像",
+  "lightbox.play": "動画を再生",
+  "lightbox.preview_only": "サムネイルのみ – 元の画像は利用できません"
 }

@@ -464,5 +464,11 @@
   "conn.err.auth": "Oturum açma reddedildi: kullanıcı adı, parola veya anahtar yanlış.",
   "conn.err.forbidden": "Erişim reddedildi: anahtar geçerli ancak gerekli izne sahip değil.",
   "conn.err.tls": "Şifreleme başarısız: sunucunun sertifikası doğrulanamadı (kendinden imzalı sertifikalar kabul edilmez) veya sunucu seçilen şifrelemeyi sunmuyor. Ayrıntılar: {error}",
-  "conn.err.other": "Denetim başarısız: {error}"
+  "conn.err.other": "Denetim başarısız: {error}",
+  "lightbox.close": "Kapat",
+  "lightbox.position": "{pos} / {total}",
+  "lightbox.previous": "Önceki görsel",
+  "lightbox.next": "Sonraki görsel",
+  "lightbox.play": "Videoyu oynat",
+  "lightbox.preview_only": "Yalnızca önizleme – orijinal kullanılamıyor"
 }
