@@ -73,7 +73,9 @@ fn worker(
         state.taken.insert(id);
         state.in_flight = Some(id);
         drop(state);
-        let result = fetch(id, max_edge);
+        // a decoder panic on a corrupt file must not end the thread (every later image would stay Loading)
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(id, max_edge)))
+            .unwrap_or_else(|_| Err("loading panicked".into()));
         state = shared.lock();
         state.in_flight = None;
         // A file nobody wants any more is dropped (and forgotten, so it can be asked for again later).
@@ -91,7 +93,8 @@ struct Loader {
 }
 
 impl Loader {
-    fn new(fetch: FetchFull, notify: Arc<dyn Fn() + Send + Sync>) -> Loader {
+    /// `None` when the thread cannot be started: the viewer then has no loader and shows every file as unavailable.
+    fn new(fetch: FetchFull, notify: Arc<dyn Fn() + Send + Sync>) -> Option<Loader> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
@@ -100,10 +103,13 @@ impl Loader {
         let spawned = std::thread::Builder::new()
             .name("full-loader".into())
             .spawn(move || worker(&thread_shared, &*fetch, &*notify));
-        if let Err(e) = spawned {
-            log::error!("cannot start the full-size image thread: {e}");
+        match spawned {
+            Ok(_) => Some(Loader { shared }),
+            Err(e) => {
+                log::error!("cannot start the full-size image thread: {e}");
+                None
+            }
         }
-        Loader { shared }
     }
 }
 
@@ -126,7 +132,7 @@ pub struct Viewer {
 impl Viewer {
     /// `notify` repaints when an image is decoded.
     pub fn attach_fetch(&mut self, fetch: FetchFull, notify: Arc<dyn Fn() + Send + Sync>) {
-        self.loader = Some(Loader::new(fetch, notify));
+        self.loader = Loader::new(fetch, notify);
         self.textures.clear();
         self.unavailable.clear();
         if !self.wanted.is_empty() {
@@ -342,6 +348,23 @@ mod tests {
         assert!(matches!(v.full(1), Full::Unavailable));
         let calls = AtomicUsize::new(f.log.lock().unwrap().len());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_panicking_fetch_is_unavailable_and_the_thread_goes_on() {
+        let ctx = egui::Context::default();
+        let f = fake(&[], |id| {
+            if id == 1 {
+                panic!("corrupt file")
+            } else {
+                Ok(Some(img()))
+            }
+        });
+        let mut v = viewer(&f);
+        v.want(&[1]);
+        pump_until(&mut v, &ctx, |v| matches!(v.full(1), Full::Unavailable));
+        v.want(&[2]);
+        pump_until(&mut v, &ctx, |v| ready(v, 2));
     }
 
     #[test]
