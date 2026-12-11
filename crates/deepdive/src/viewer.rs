@@ -3,7 +3,6 @@
 //! neighbours. The UI only calls [`Viewer::full`].
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use deepdive_core::model::FileId;
@@ -35,13 +34,14 @@ struct State {
     in_flight: Option<FileId>,
     done: Vec<Loaded>,
     closed: bool,
+    /// `ctx.input(|i| i.max_texture_side)`, 0 until the first `pump`. Kept under the mutex so a change cannot slip
+    /// between the thread's check and its wait.
+    max_edge: u32,
 }
 
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
-    /// `ctx.input(|i| i.max_texture_side)`, 0 until the first `pump`.
-    max_edge: AtomicU32,
 }
 
 impl Shared {
@@ -60,7 +60,7 @@ fn worker(
         if state.closed {
             return;
         }
-        let max_edge = shared.max_edge.load(Ordering::SeqCst);
+        let max_edge = state.max_edge;
         let next = if max_edge == 0 {
             None
         } else {
@@ -95,7 +95,6 @@ impl Loader {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
-            max_edge: AtomicU32::new(0),
         });
         let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new()
@@ -165,10 +164,14 @@ impl Viewer {
     pub fn pump(&mut self, ctx: &egui::Context) {
         let Some(loader) = &self.loader else { return };
         let max_edge = ctx.input(|i| i.max_texture_side).max(1) as u32;
-        if loader.shared.max_edge.swap(max_edge, Ordering::SeqCst) != max_edge {
+        let mut state = loader.shared.lock();
+        let changed = state.max_edge != max_edge;
+        state.max_edge = max_edge;
+        let done = std::mem::take(&mut state.done);
+        drop(state);
+        if changed {
             loader.shared.wake.notify_all();
         }
-        let done = std::mem::take(&mut loader.shared.lock().done);
         for (id, result) in done {
             if !self.wanted.contains(&id) {
                 continue;
@@ -353,5 +356,17 @@ mod tests {
         let mut v = Viewer::default();
         v.want(&[1]);
         assert!(matches!(v.full(1), Full::Unavailable));
+    }
+
+    #[test]
+    fn wanted_files_load_after_reattach_with_only_a_pump() {
+        let ctx = egui::Context::default();
+        let f = fake(&[], |_| Ok(Some(img())));
+        let mut v = Viewer::default();
+        v.want(&[1]);
+        v.detach();
+        // attach re-applies the wanted files; no further want(), the first pump alone must start the load
+        v.attach_fetch(f.fetch.clone(), Arc::new(|| {}));
+        pump_until(&mut v, &ctx, |v| ready(v, 1));
     }
 }
