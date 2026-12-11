@@ -7,6 +7,7 @@ pub(crate) mod details;
 mod dialogs;
 mod filters;
 mod index_status;
+mod lightbox;
 mod map;
 mod results;
 mod screens;
