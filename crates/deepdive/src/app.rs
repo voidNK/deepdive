@@ -27,6 +27,7 @@ use crate::startup::{self, StoreState};
 use crate::storage_move::{Move, Mover, OldStore, Outcome, Target, apply_target, drop_later, old_store_of};
 use crate::ui::details::Intent;
 use crate::update::{self, Phase, Updater};
+use crate::viewer::{FetchFull, Viewer};
 use crate::{fonts, logging, theme};
 
 /// The main views of the "Bibliothek" layout.
@@ -79,6 +80,8 @@ pub struct App {
     pub index: IndexDriver,
     /// Thumbnail textures of the visible tiles.
     pub(crate) gallery: Gallery,
+    /// Full-size images of the lightbox.
+    pub(crate) viewer: Viewer,
     cjk: CjkFont,
     /// How often the system CJK font load was started (the state machine allows one).
     cjk_loads: u32,
@@ -248,6 +251,52 @@ impl App {
         self.demo.is_some()
     }
 
+    /// The lightbox loads full-size images from this store (not in the demo, which has no real files).
+    fn attach_viewer(&mut self, store: &Arc<dyn Store>) {
+        match self.full_fetch(store) {
+            Some(fetch) => self.viewer.attach_fetch(fetch, self.notify.clone()),
+            None => self.viewer.detach(),
+        }
+    }
+
+    /// The loader thread's fetch: file -> path (through the store and its root) -> decoded pixels. Everything it needs
+    /// is captured here, it runs off the UI thread.
+    fn full_fetch(&self, store: &Arc<dyn Store>) -> Option<FetchFull> {
+        if self.is_demo() {
+            return None;
+        }
+        let store = store.clone();
+        let tools = deepdive_core::extract::ffprobe::Tools::detect(&self.cfg);
+        Some(Arc::new(move |id, max_edge| {
+            let detail = store.file_detail(id).map_err(|e| e.to_string())?;
+            let roots = store.roots().map_err(|e| e.to_string())?;
+            let root = roots
+                .into_iter()
+                .find(|r| r.id == detail.root_id)
+                .ok_or_else(|| format!("folder {} is not indexed any more", detail.root_id))?;
+            if !can_open(&root) {
+                return Err(format!("folder {} is offline", root.path));
+            }
+            let ext = detail
+                .rel_path
+                .rsplit_once('.')
+                .map(|(_, e)| e.to_string())
+                .unwrap_or_default();
+            let src = deepdive_core::thumb::full::FullSource {
+                path: full_path(&root, &detail.rel_path),
+                ext,
+                kind: detail.kind,
+                orientation: detail.meta.orientation,
+            };
+            match deepdive_core::thumb::full::load_full(&src, &tools, max_edge)? {
+                deepdive_core::thumb::full::FullOutcome::Image(img) => Ok(Some(
+                    egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.rgba),
+                )),
+                deepdive_core::thumb::full::FullOutcome::NoSource => Ok(None),
+            }
+        }))
+    }
+
     /// How far the demo index is built (percent), while it is being built.
     pub fn demo_percent(&self) -> Option<usize> {
         let demo = self.demo.as_ref()?;
@@ -291,6 +340,7 @@ impl App {
             lib,
             index: IndexDriver::default(),
             gallery: Gallery::default(),
+            viewer: Viewer::default(),
             cjk: CjkFont::Idle,
             cjk_loads: 0,
             left_open: true,
@@ -349,6 +399,7 @@ impl App {
         self.state = StoreState::Opening;
         self.engine = None;
         self.gallery.detach();
+        self.viewer.detach();
         self.index.closed();
         let notify = self.notify.clone();
         if let Some(demo) = &self.demo {
@@ -762,6 +813,7 @@ impl App {
                 engine.replace_store(store.clone());
             }
             self.gallery.attach(store.clone(), self.notify.clone());
+            self.attach_viewer(&store);
             let old = std::mem::replace(&mut self.state, StoreState::Ready(store));
             if let StoreState::Ready(old) = old {
                 self.mover.old_closing(Arc::downgrade(&old));
@@ -875,6 +927,7 @@ impl App {
         if let StoreState::Ready(store) = &state {
             self.lib_store = Some(old_store_of(&self.cfg, &self.dirs.data_dir));
             self.gallery.attach(store.clone(), self.notify.clone());
+            self.attach_viewer(store);
             let engine = Engine::start(store.clone(), self.notify.clone());
             if self.demo.is_none() {
                 self.index
@@ -1039,6 +1092,7 @@ impl App {
                 .sync_tiles(&self.cfg, &self.dirs.data_dir, &self.tile_fetch, ui.ctx());
         }
         self.gallery.pump(ui.ctx(), self.lib.results.gen_no);
+        self.viewer.pump(ui.ctx());
         self.poll_cjk(ui.ctx());
         self.poll_actions();
         self.poll_settings();
