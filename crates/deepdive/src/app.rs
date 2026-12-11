@@ -367,6 +367,11 @@ impl App {
         app
     }
 
+    /// The full-size images of the lightbox.
+    pub fn viewer(&self) -> &Viewer {
+        &self.viewer
+    }
+
     /// The open index, once there is one.
     pub fn store(&self) -> Option<&Arc<dyn Store>> {
         match &self.state {

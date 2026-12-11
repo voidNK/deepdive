@@ -743,15 +743,21 @@ fn launcher_errors_come_back_as_a_message() {
 
 mod lightbox {
     use super::*;
+    use deepdive::viewer::Full;
     use eframe::egui::Key;
 
     /// Two clicks in one frame, so egui counts the second one as a double click (`Node::click` takes three frames
     /// of 0.25 s each, too slow for a double click).
     fn double_click(h: &mut Harness<'static, App>, label: &str) {
         let pos = h.get_by_role_and_label(Role::Button, label).rect().center();
+        clicks_at(h, pos, 2);
+    }
+
+    /// `n` clicks at `pos` in one frame (two make a double click).
+    fn clicks_at(h: &mut Harness<'static, App>, pos: eframe::egui::Pos2, n: usize) {
         let input = h.input_mut();
         input.events.push(eframe::egui::Event::PointerMoved(pos));
-        for pressed in [true, false, true, false] {
+        for pressed in [true, false].repeat(n) {
             input.events.push(eframe::egui::Event::PointerButton {
                 pos,
                 button: eframe::egui::PointerButton::Primary,
@@ -833,6 +839,89 @@ mod lightbox {
         h.get_by_role_and_label(Role::Button, "Previous image").click();
         h.run();
         assert!(h.query_by_label("1 / 3").is_some());
+    }
+
+    /// The centre of the image area of the 1440 x 900 window (above the 44 points of the footer), and a point
+    /// beside the picture on the left.
+    const ON_PICTURE: eframe::egui::Pos2 = eframe::egui::pos2(720.0, 428.0);
+    const BESIDE: eframe::egui::Pos2 = eframe::egui::pos2(100.0, 428.0);
+
+    fn full_ready(h: &Harness<'static, App>, id: i64) -> Option<[usize; 2]> {
+        match h.state().viewer().full(id) {
+            Full::Ready(picture) => Some(picture.full.size()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_original_is_loaded_for_the_shown_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 1);
+        let id = id_at(&h, 1);
+        step_until(&mut h, "the full-size image", |h| full_ready(h, id).is_some());
+        assert_eq!(full_ready(&h, id), Some([32, 24]), "the sample JPEG at its own size");
+        h.run();
+        assert!(h.query_by_label("Preview only – original not available").is_none());
+    }
+
+    #[test]
+    fn a_click_on_the_picture_does_not_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        let id = id_at(&h, 0);
+        step_until(&mut h, "the full-size image", |h| full_ready(h, id).is_some());
+        h.run();
+        clicks_at(&mut h, ON_PICTURE, 1);
+        clicks_at(&mut h, ON_PICTURE, 2);
+        h.run();
+        assert!(h.query_by_label("1 / 3").is_some(), "still on the first hit");
+        clicks_at(&mut h, BESIDE + eframe::egui::vec2(1240.0, 0.0), 1);
+        h.run();
+        assert!(h.query_by_label("2 / 3").is_some(), "a click beside the picture pages");
+    }
+
+    #[test]
+    fn a_click_on_the_placeholder_does_not_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        // offline: no original and no thumbnail, only the placeholder symbol
+        std::fs::rename(&dir, tmp.path().join("Fotos-weg")).unwrap();
+        open_at(&mut h, 1);
+        step_until(&mut h, "the unavailable original", |h| {
+            matches!(h.state().viewer().full(id_at(h, 1)), Full::Unavailable)
+        });
+        h.run();
+        clicks_at(&mut h, ON_PICTURE, 2);
+        h.run();
+        assert!(
+            h.query_by_label("2 / 3").is_some(),
+            "a double click on the placeholder does not page"
+        );
+        clicks_at(&mut h, BESIDE, 1);
+        h.run();
+        assert!(h.query_by_label("1 / 3").is_some(), "a click beside it pages");
+    }
+
+    #[test]
+    fn the_close_button_closes_the_lightbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        h.get_by_role_and_label(Role::Button, "Close").click();
+        h.run();
+        assert_eq!(h.state().lib.lightbox, None);
+        assert!(h.query_by_role_and_label(Role::Button, "Close").is_none());
+        assert!(h.query_by_label("1 / 3").is_none());
     }
 
     #[test]

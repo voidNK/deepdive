@@ -22,8 +22,10 @@ use crate::viewer::{Full, Picture};
 const MAX_POINTS_PER_PIXEL: f32 = 8.0;
 /// Height of the line with name, position and date below the image.
 const FOOTER_H: f32 = 44.0;
-/// Narrowest click strip beside the image.
+/// Room kept free for the click strips beside the fitted image.
 const STRIP_MIN: f32 = 60.0;
+/// Narrowest click strip that still shows its arrow.
+const CHEVRON_ROOM: f32 = 32.0;
 /// Space above and below the fitted image.
 const IMAGE_MARGIN: f32 = 16.0;
 /// Opacity of the black backdrop.
@@ -63,7 +65,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
     };
     let hit = app.lib.results.hits[index].clone();
-    let (texture, full, preview_only) = picture(app, &hit);
+    let (shown_picture, full, preview_only) = picture(app, &hit);
     let cat = app.cat;
     let screen = ctx.content_rect();
     egui::Area::new(Id::unique("lightbox-layer"))
@@ -77,8 +79,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 .rect_filled(screen, 0.0, Color32::from_black_alpha(BACKDROP_ALPHA));
             let area = Rect::from_min_max(screen.min, pos2(screen.max.x, screen.max.y - FOOTER_H));
             let footer = Rect::from_min_max(pos2(screen.min.x, area.max.y), screen.max);
-            let fitted_w = image(ui, area, &hit, texture.as_ref(), full, &mut view);
-            strips(ui, &mut app.lib, &cat, area, fitted_w, index, &mut view);
+            let shown = image(ui, area, &hit, shown_picture.as_ref(), full, &mut view);
+            strips(ui, &mut app.lib, &cat, strip_rects(area, shown), index, &mut view);
             if hit.kind == FileKind::Video && play_button(ui, area.center(), cat.tr("lightbox.play")).clicked() {
                 app.lib.request_open(hit.id);
             }
@@ -169,24 +171,29 @@ fn usable(size: Vec2) -> bool {
     size.x > 0.0 && size.y > 0.0 && size.is_finite()
 }
 
-/// The image area: draws the picture, takes wheel (zoom), drag (pan) and double click (fit). Returns the width of
-/// the fitted picture (0 when there is none).
-fn image(ui: &mut Ui, area: Rect, hit: &Hit, picture: Option<&Picture>, full: bool, view: &mut ViewState) -> f32 {
+/// The image area: draws the picture, takes wheel (zoom), drag (pan) and double click (fit). Returns where the
+/// picture is shown (may reach beyond the area when zoomed); without a picture, where the placeholder symbol is.
+fn image(ui: &mut Ui, area: Rect, hit: &Hit, picture: Option<&Picture>, full: bool, view: &mut ViewState) -> Rect {
     let response = ui.interact(area, ui.scope_id().with("image"), Sense::click_and_drag());
     let painter = ui.painter_at(area);
+    // also stands for a picture that is not there yet, so a click there does not page
+    let edge = PLACEHOLDER
+        .min(area.height())
+        .min(area.width() - 2.0 * STRIP_MIN)
+        .max(0.0);
+    let symbol = Rect::from_center_size(area.center(), Vec2::splat(edge));
     let size = picture.map(|p| p.full.size_vec2());
     let (Some(picture), Some(size)) = (picture, size.filter(|s| usable(*s))) else {
         if picture.is_none() && hit.has_thumb {
-            return 0.0; // the thumbnail is on its way: a quiet backdrop
+            return symbol; // the thumbnail is on its way: a quiet backdrop
         }
-        let symbol = Rect::from_center_size(area.center(), Vec2::splat(PLACEHOLDER.min(area.height())));
         placeholder(&painter, symbol, hit.kind, WEAK);
-        return 0.0;
+        return symbol;
     };
     // fitted between the click strips; zoomed, it may use the whole area
     let fit = area.shrink2(vec2(STRIP_MIN, IMAGE_MARGIN)).size();
     if !usable(area.size()) || !usable(fit) {
-        return 0.0;
+        return symbol;
     }
     // the full image is never enlarged to fit, the small thumbnail is
     let base = if full {
@@ -220,32 +227,25 @@ fn image(ui: &mut Ui, area: Rect, hit: &Hit, picture: Option<&Picture>, full: bo
     // without mipmaps a strongly shrunk texture aliases: the screen copy as long as it is not enlarged
     let texture = picture.texture_for(rect.width() * ui.ctx().pixels_per_point());
     painter.image(texture.id(), rect, uv, Color32::WHITE);
-    size.x * base
+    rect
 }
 
-/// The click strips left and right of the fitted picture (at least [`STRIP_MIN`] wide); a click pages.
-fn strips(
-    ui: &mut Ui,
-    lib: &mut Library,
-    cat: &Catalog,
-    area: Rect,
-    fitted_w: f32,
-    index: usize,
-    view: &mut ViewState,
-) {
-    let width = ((area.width() - fitted_w) / 2.0).max(STRIP_MIN);
+/// The click strips left and right of the shown picture (from [`strip_rects`]); a click pages. A strip the zoomed
+/// picture covers completely is left out.
+fn strips(ui: &mut Ui, lib: &mut Library, cat: &Catalog, rects: [Rect; 2], index: usize, view: &mut ViewState) {
     let loaded = lib.results.hits.len();
     let more = index + 1 < loaded || (loaded as u64) < lib.results.total;
-    for (delta, key, enabled) in [(-1, "lightbox.previous", index > 0), (1, "lightbox.next", more)] {
-        let rect = if delta < 0 {
-            Rect::from_min_size(area.min, vec2(width, area.height()))
-        } else {
-            Rect::from_min_size(pos2(area.max.x - width, area.min.y), vec2(width, area.height()))
-        };
+    for ((delta, key, enabled), rect) in [(-1, "lightbox.previous", index > 0), (1, "lightbox.next", more)]
+        .into_iter()
+        .zip(rects)
+    {
+        if rect.width() < 1.0 {
+            continue;
+        }
         let response = ui.interact(rect, ui.scope_id().with(key), Sense::click());
         let label = cat.tr(key);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
-        if enabled {
+        if enabled && rect.width() >= CHEVRON_ROOM {
             chevron(ui, rect.center(), delta < 0, response.hovered());
         }
         if enabled && response.on_hover_text(label).clicked() && page(lib, index, delta).is_some() {
@@ -390,6 +390,18 @@ pub(crate) fn clamp_pan(state: &mut ViewState, shown: Vec2, area: Vec2) {
     state.pan = state.pan.clamp(-limit, limit);
 }
 
+/// The click strips: the parts of `area` left and right of `shown` (the picture or the placeholder symbol on
+/// screen), so a click on the picture never pages. A fitted picture leaves at least [`STRIP_MIN`] on both sides; a
+/// zoomed one may cover a strip partly or completely (it is then empty).
+pub(crate) fn strip_rects(area: Rect, shown: Rect) -> [Rect; 2] {
+    let left = shown.min.x.clamp(area.min.x, area.max.x);
+    let right = shown.max.x.clamp(left, area.max.x);
+    [
+        Rect::from_min_max(area.min, pos2(left, area.max.y)),
+        Rect::from_min_max(pos2(right, area.min.y), area.max),
+    ]
+}
+
 /// The index `delta` steps from `current`, or `None` outside `0..loaded`.
 pub(crate) fn step(current: usize, delta: isize, loaded: usize) -> Option<usize> {
     current.checked_add_signed(delta).filter(|&i| i < loaded)
@@ -446,6 +458,49 @@ mod tests {
         };
         clamp_pan(&mut s, vec2(2000.0, 1000.0), vec2(1000.0, 1000.0));
         assert!(near(s.pan.x, 500.0) && near(s.pan.y, 0.0));
+    }
+
+    /// The image area of a 1440 x 900 window.
+    fn area() -> Rect {
+        Rect::from_min_max(Pos2::ZERO, pos2(1440.0, 856.0))
+    }
+
+    fn pages(strips: [Rect; 2], p: Pos2) -> bool {
+        strips.iter().any(|s| s.width() > 0.0 && s.contains(p))
+    }
+
+    #[test]
+    fn strips_lie_beside_the_fitted_picture() {
+        // a portrait photo fitted into a landscape window
+        let shown = Rect::from_center_size(area().center(), vec2(550.0, 824.0));
+        let s = strip_rects(area(), shown);
+        assert!(near(s[0].width(), 445.0) && near(s[1].width(), 445.0));
+        assert!(!pages(s, area().center()), "a click on the picture");
+        assert!(
+            !pages(s, shown.left_center() + vec2(1.0, 0.0)),
+            "a click on its left edge"
+        );
+        assert!(
+            pages(s, pos2(100.0, 400.0)) && pages(s, pos2(1340.0, 400.0)),
+            "a click beside it"
+        );
+    }
+
+    #[test]
+    fn a_zoomed_picture_covers_the_strips() {
+        // zoomed in far: the picture covers the whole area, no click on it pages
+        let shown = Rect::from_center_size(area().center(), vec2(4400.0, 6600.0));
+        let s = strip_rects(area(), shown);
+        assert!(near(s[0].width(), 0.0) && near(s[1].width(), 0.0));
+        for x in [0.0, 30.0, 720.0, 1410.0, 1440.0] {
+            assert!(!pages(s, pos2(x, 400.0)), "x = {x}");
+        }
+        // zoomed in and panned to the right: only the free part on the left pages
+        let shown = Rect::from_min_size(pos2(300.0, -500.0), vec2(2000.0, 2000.0));
+        let s = strip_rects(area(), shown);
+        assert!(near(s[0].width(), 300.0) && near(s[1].width(), 0.0));
+        assert!(pages(s, pos2(100.0, 400.0)));
+        assert!(!pages(s, pos2(310.0, 400.0)) && !pages(s, pos2(1420.0, 400.0)));
     }
 
     #[test]
