@@ -43,27 +43,26 @@ pub fn choose_preview(refs: &[PreviewRef]) -> Option<&PreviewRef> {
         .or_else(|| refs.iter().max_by_key(|p| (area(p), p.len)))
 }
 
-/// ffmpeg arguments writing one scaled MJPEG frame at `seek_s` to stdout.
-pub fn ffmpeg_args(path: &Path, seek_s: f64) -> Vec<OsString> {
+/// The preview with the largest pixel area; on a tie (or without dimensions) the longer one.
+pub fn largest_preview(refs: &[PreviewRef]) -> Option<&PreviewRef> {
+    refs.iter().max_by_key(|p| (area(p), p.len))
+}
+
+/// ffmpeg arguments writing one MJPEG frame at `seek_s` to stdout, scaled down to `max_edge` (never up);
+/// `None` keeps the full size at high quality.
+pub fn ffmpeg_args(path: &Path, seek_s: f64, max_edge: Option<u32>) -> Vec<OsString> {
     let mut a: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-ss"].map(OsString::from).into();
     a.push(seek_s.to_string().into());
     a.push("-i".into());
     a.push(path.as_os_str().to_owned());
-    let rest = [
-        "-frames:v",
-        "1",
-        "-vf",
+    a.extend(["-frames:v", "1"].map(OsString::from));
+    if let Some(e) = max_edge {
+        a.push("-vf".into());
         // single quotes are ffmpeg filter-syntax quoting (the commas), not shell quoting; never upscales
-        "scale='min(320,iw)':'min(320,ih)':force_original_aspect_ratio=decrease",
-        "-f",
-        "image2pipe",
-        "-c:v",
-        "mjpeg",
-        "-q:v",
-        "5",
-        "-",
-    ];
-    a.extend(rest.map(OsString::from));
+        a.push(format!("scale='min({e},iw)':'min({e},ih)':force_original_aspect_ratio=decrease").into());
+    }
+    let quality = if max_edge.is_some() { "5" } else { "2" };
+    a.extend(["-f", "image2pipe", "-c:v", "mjpeg", "-q:v", quality, "-"].map(OsString::from));
     a
 }
 
@@ -129,7 +128,7 @@ mod tests {
 
     #[test]
     fn ffmpeg_args_shape() {
-        let a = ffmpeg_args(Path::new("/m/a.mp4"), 6.0);
+        let a = ffmpeg_args(Path::new("/m/a.mp4"), 6.0, Some(320));
         let s: Vec<String> = a.iter().map(|x| x.to_string_lossy().into_owned()).collect();
         let at = s.iter().position(|x| x == "-ss").unwrap();
         assert_eq!(s[at + 1], "6");
@@ -141,6 +140,29 @@ mod tests {
             "scale='min(320,iw)':'min(320,ih)':force_original_aspect_ratio=decrease"
         );
         assert_eq!(s.last().unwrap(), "-");
+    }
+
+    #[test]
+    fn ffmpeg_args_without_max_edge_do_not_scale() {
+        let a = ffmpeg_args(Path::new("/m/a.heic"), 0.0, None);
+        let s: Vec<String> = a.iter().map(|x| x.to_string_lossy().into_owned()).collect();
+        assert!(!s.contains(&"-vf".to_string()), "{s:?}");
+        assert_eq!(s[s.iter().position(|x| x == "-q:v").unwrap() + 1], "2");
+        assert_eq!(s.last().unwrap(), "-");
+    }
+
+    #[test]
+    fn largest_preview_prefers_area() {
+        let refs = [p(160, 120), p(6000, 4000), p(640, 424)];
+        let c = largest_preview(&refs).unwrap();
+        assert_eq!((c.width, c.height), (Some(6000), Some(4000)));
+        // same area: the longer one wins
+        let mut a = p(100, 100);
+        let mut b = p(100, 100);
+        a.len = 5;
+        b.len = 9;
+        assert_eq!(largest_preview(&[a, b]).unwrap().len, 9);
+        assert!(largest_preview(&[]).is_none());
     }
 
     #[test]

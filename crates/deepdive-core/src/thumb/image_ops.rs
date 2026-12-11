@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
-use image::{ExtendedColorType, ImageReader, Limits};
+use image::{DynamicImage, ExtendedColorType, ImageReader, Limits, RgbaImage};
 
 use super::{THUMB_JPEG_QUALITY, THUMB_MAX_EDGE};
 use crate::model::{Thumb, ThumbSource};
@@ -25,16 +25,34 @@ pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     reader(bytes).ok()?.into_dimensions().ok()
 }
 
-/// Decodes `bytes` (limits against decompression bombs), applies the EXIF `orientation`, scales down to
-/// `THUMB_MAX_EDGE` (never up) and encodes a JPEG.
-pub fn render(bytes: &[u8], orientation: Option<u8>, source: ThumbSource) -> Result<Thumb> {
+/// Decodes `bytes` with limits against decompression bombs.
+fn decode_limited(bytes: &[u8]) -> Result<DynamicImage> {
     let mut r = reader(bytes)?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(MAX_ALLOC);
     r.limits(limits);
-    let mut img = r.decode().context("cannot decode image")?;
+    r.decode().context("cannot decode image")
+}
+
+/// Decodes `bytes` (same limits as `render`), scales down to `max_edge` (never up) and applies the EXIF
+/// `orientation`.
+pub fn decode_rgba(bytes: &[u8], orientation: Option<u8>, max_edge: u32) -> Result<RgbaImage> {
+    let mut img = decode_limited(bytes)?;
+    if img.width().max(img.height()) > max_edge {
+        img = img.resize(max_edge, max_edge, FilterType::Triangle);
+    }
+    if let Some(o) = orientation.and_then(Orientation::from_exif) {
+        img.apply_orientation(o);
+    }
+    Ok(img.into_rgba8())
+}
+
+/// Decodes `bytes` (limits against decompression bombs), applies the EXIF `orientation`, scales down to
+/// `THUMB_MAX_EDGE` (never up) and encodes a JPEG.
+pub fn render(bytes: &[u8], orientation: Option<u8>, source: ThumbSource) -> Result<Thumb> {
+    let mut img = decode_limited(bytes)?;
     if img.width().max(img.height()) > THUMB_MAX_EDGE {
         img = img.resize(THUMB_MAX_EDGE, THUMB_MAX_EDGE, FilterType::Triangle);
     }
@@ -95,6 +113,16 @@ mod tests {
         png[16..20].copy_from_slice(&30_000u32.to_be_bytes());
         png[20..24].copy_from_slice(&30_000u32.to_be_bytes());
         assert!(render(&png, None, ThumbSource::Decoded).is_err());
+    }
+
+    #[test]
+    fn decode_rgba_scales_down_never_up_and_orients() {
+        let i = decode_rgba(&jpeg_image(400, 200), None, 100).unwrap();
+        assert_eq!(i.dimensions(), (100, 50));
+        let i = decode_rgba(&png_image(40, 20), None, 100).unwrap();
+        assert_eq!(i.dimensions(), (40, 20));
+        let i = decode_rgba(&jpeg_image(400, 200), Some(6), 100).unwrap();
+        assert_eq!(i.dimensions(), (50, 100));
     }
 
     #[test]

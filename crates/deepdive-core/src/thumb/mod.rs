@@ -1,5 +1,6 @@
 //! Thumbnail production for one file (spec 5.4).
 
+pub mod full;
 pub mod image_ops;
 pub mod sources;
 
@@ -126,7 +127,11 @@ pub fn make_thumb(t: &PendingThumb, tools: &Tools) -> Result<ThumbOutcome, Strin
             return Err(format!("{IO_ERROR_PREFIX}{e:#}"));
         }
         let mut cmd = hidden_command(ffmpeg);
-        cmd.args(sources::ffmpeg_args(&path, sources::seek_for(t.duration_s)));
+        cmd.args(sources::ffmpeg_args(
+            &path,
+            sources::seek_for(t.duration_s),
+            Some(THUMB_MAX_EDGE),
+        ));
         match run_tool(cmd, tools.timeout, MAX_FFMPEG_OUTPUT) {
             Ok(out) if out.starts_with(&[0xFF, 0xD8]) => {
                 if let Some(o) = made(image_ops::render(&out, None, ThumbSource::Ffmpeg)) {
