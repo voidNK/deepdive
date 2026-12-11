@@ -7,8 +7,8 @@ use deepdive_core::i18n::Catalog;
 use deepdive_core::model::FileKind;
 use deepdive_core::query::Hit;
 use eframe::egui::{
-    self, Align, Color32, Id, Key, Layout, Modifiers, Order, Pos2, Rect, Response, RichText, Sense, Stroke,
-    TextureHandle, Ui, UiBuilder, Vec2, pos2, vec2,
+    self, Align, Color32, Id, Key, Layout, Modifiers, Order, Pos2, Rect, Response, RichText, Sense, Stroke, Ui,
+    UiBuilder, Vec2, pos2, vec2,
 };
 
 use super::results::{placeholder, short_date};
@@ -16,7 +16,7 @@ use crate::app::App;
 use crate::gallery::Thumb;
 use crate::library::Library;
 use crate::results::group_thousands;
-use crate::viewer::Full;
+use crate::viewer::{Full, Picture};
 
 /// Largest zoom, in screen points per image pixel.
 const MAX_POINTS_PER_PIXEL: f32 = 8.0;
@@ -141,19 +141,22 @@ fn page(lib: &mut Library, index: usize, delta: isize) -> Option<usize> {
     Some(next)
 }
 
-/// What is shown for `hit`: the texture (`None`: nothing yet, or no thumbnail), whether it is the full image, and
+/// What is shown for `hit`: the picture (`None`: nothing yet, or no thumbnail), whether it is the full image, and
 /// whether only the preview can be shown because the full image is unavailable.
-fn picture(app: &mut App, hit: &Hit) -> (Option<TextureHandle>, bool, bool) {
+fn picture(app: &mut App, hit: &Hit) -> (Option<Picture>, bool, bool) {
     let full = match hit.kind {
         FileKind::Image => app.viewer.full(hit.id),
         // a video shows its still; the viewer is never asked for it
         FileKind::Video => Full::Loading,
     };
     match full {
-        Full::Ready(texture) => (Some(texture), true, false),
+        Full::Ready(picture) => (Some(picture), true, false),
         other => {
             let thumb = match app.gallery.thumb(hit) {
-                Thumb::Ready(texture) => Some(texture),
+                Thumb::Ready(texture) => Some(Picture {
+                    full: texture,
+                    screen: None,
+                }),
                 Thumb::Loading | Thumb::Missing => None,
             };
             (thumb, false, matches!(other, Full::Unavailable))
@@ -168,12 +171,12 @@ fn usable(size: Vec2) -> bool {
 
 /// The image area: draws the picture, takes wheel (zoom), drag (pan) and double click (fit). Returns the width of
 /// the fitted picture (0 when there is none).
-fn image(ui: &mut Ui, area: Rect, hit: &Hit, texture: Option<&TextureHandle>, full: bool, view: &mut ViewState) -> f32 {
+fn image(ui: &mut Ui, area: Rect, hit: &Hit, picture: Option<&Picture>, full: bool, view: &mut ViewState) -> f32 {
     let response = ui.interact(area, ui.scope_id().with("image"), Sense::click_and_drag());
     let painter = ui.painter_at(area);
-    let size = texture.map(TextureHandle::size_vec2);
-    let (Some(texture), Some(size)) = (texture, size.filter(|s| usable(*s))) else {
-        if texture.is_none() && hit.has_thumb {
+    let size = picture.map(|p| p.full.size_vec2());
+    let (Some(picture), Some(size)) = (picture, size.filter(|s| usable(*s))) else {
+        if picture.is_none() && hit.has_thumb {
             return 0.0; // the thumbnail is on its way: a quiet backdrop
         }
         let symbol = Rect::from_center_size(area.center(), Vec2::splat(PLACEHOLDER.min(area.height())));
@@ -214,6 +217,8 @@ fn image(ui: &mut Ui, area: Rect, hit: &Hit, texture: Option<&TextureHandle>, fu
     clamp_pan(view, shown, area.size());
     let rect = Rect::from_center_size(area.center() + view.pan, shown);
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    // without mipmaps a strongly shrunk texture aliases: the screen copy as long as it is not enlarged
+    let texture = picture.texture_for(rect.width() * ui.ctx().pixels_per_point());
     painter.image(texture.id(), rect, uv, Color32::WHITE);
     size.x * base
 }
