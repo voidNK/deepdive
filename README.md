@@ -11,6 +11,8 @@ between the two.
   descriptions and keywords; saved searches.
 - Photos (JPEG, PNG, GIF, WebP, TIFF, HEIC, many RAW formats) and videos (with ffprobe).
 - Result grid with thumbnails or a list; details column with every metadata field of a file.
+- Lightbox: a double click shows a picture large; the arrow keys or a click beside it page through the hits, the
+  mouse wheel zooms in. Videos open in the default player.
 - Map of the photos with GPS: clusters, drag to pan, wheel to zoom, Shift-drag to select an area.
 - Spaces that group folders; recursive indexing from the app (manual, at start, at an interval) with progress.
   deepdive never writes into your media folders.
@@ -31,8 +33,8 @@ between the two.
 
 The pictures show made-up demo data. `cargo run --release -p deepdive -- --demo` starts the app on such an index
 (in memory, nothing is written, no network access); `--screenshot <DIR>` takes the pictures of the list, grid, map,
-details, filters and settings in the light and the dark theme and exits. The files in `docs/screenshots` were made with
-`cargo run --release -p deepdive -- --screenshot docs/screenshots --lang en`.
+details, filters, lightbox and settings in the light and the dark theme and exits. The files in `docs/screenshots`
+were made with `cargo run --release -p deepdive -- --screenshot docs/screenshots --lang en`.
 
 ## Install
 
