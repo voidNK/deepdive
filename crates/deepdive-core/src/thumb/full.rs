@@ -50,7 +50,7 @@ fn decoded(bytes: &[u8], orientation: Option<u8>, max_edge: u32) -> Option<FullO
 }
 
 /// Loads an image at full size, scaled down to `max_edge` (never up). Sources in the order of `make_thumb`:
-/// RAW preview, direct decode, ffmpeg. `Err` only for I/O-class failures; everything else is `NoSource`.
+/// RAW preview (RAW and CR3 only), direct decode, ffmpeg. `Err` only for I/O-class failures; everything else is `NoSource`.
 pub fn load_full(src: &FullSource, tools: &Tools, max_edge: u32) -> Result<FullOutcome, String> {
     if src.kind != FileKind::Image {
         return Ok(FullOutcome::NoSource);
@@ -60,8 +60,8 @@ pub fn load_full(src: &FullSource, tools: &Tools, max_edge: u32) -> Result<FullO
     let path = &src.path;
     let is_raw = ext == "cr3" || (TIFF_EXTS.contains(&ext) && !matches!(ext, "tif" | "tiff"));
 
-    // 1. the largest preview JPEG inside a TIFF-family file or CR3
-    if ext == "cr3" || TIFF_EXTS.contains(&ext) {
+    // 1. the largest preview JPEG inside a RAW file (a plain TIFF only carries a small EXIF thumbnail: decode it)
+    if is_raw {
         match sources::raw_previews(path, ext) {
             Ok(refs) => {
                 if let Some(p) = sources::largest_preview(&refs) {
@@ -124,7 +124,7 @@ pub fn load_full(src: &FullSource, tools: &Tools, max_edge: u32) -> Result<FullO
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deepdive_testkit::{RawKind, jpeg_image, raw_file_with_previews};
+    use deepdive_testkit::{RawKind, jpeg_image, raw_file_with_previews, tiff_image_with_thumbnail};
     use std::path::Path;
     use std::time::Duration;
 
@@ -198,6 +198,21 @@ mod tests {
             8192,
         ));
         assert_eq!((i.width, i.height), (640, 424));
+    }
+
+    #[test]
+    fn full_tiff_decodes_the_image_not_its_exif_thumbnail() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.tif"), tiff_image_with_thumbnail(600, 400, (160, 120))).unwrap();
+        // the file does carry a (small) preview that a RAW would use
+        let refs = sources::raw_previews(&d.path().join("a.tif"), "tif").unwrap();
+        assert_eq!((refs[0].width, refs[0].height), (Some(160), Some(120)));
+        let i = image(load_full(
+            &source(d.path(), "a.tif", FileKind::Image, None),
+            &no_tools(),
+            8192,
+        ));
+        assert_eq!((i.width, i.height), (600, 400));
     }
 
     #[test]

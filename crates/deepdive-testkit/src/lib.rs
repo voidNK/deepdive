@@ -3,7 +3,9 @@
 
 mod tiff;
 
-pub use tiff::{ExifSpec, GpsSpec, RawKind, raw_file, raw_file_with_previews, tiff_blob, tiff_file};
+pub use tiff::{
+    ExifSpec, GpsSpec, RawKind, raw_file, raw_file_with_previews, tiff_blob, tiff_file, tiff_image_with_thumbnail,
+};
 
 const XMP_APP1_SIG: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const CR3_UUID: [u8; 16] = [
@@ -301,7 +303,7 @@ const PRVW_UUID: [u8; 16] = [
     0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d, 0x16,
 ];
 
-fn gradient(w: u32, h: u32) -> Vec<u8> {
+pub(crate) fn gradient(w: u32, h: u32) -> Vec<u8> {
     let mut px = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h {
         for x in 0..w {

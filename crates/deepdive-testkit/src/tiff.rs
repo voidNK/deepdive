@@ -532,3 +532,41 @@ pub fn raw_file_with_previews(kind: RawKind, previews: &[(u32, u32)]) -> Vec<u8>
     buf[4..8].copy_from_slice(&e.u32(ifd0_at as u32));
     buf
 }
+
+/// A real, decodable uncompressed RGB TIFF of `w` x `h` pixels (colour gradient) whose IFD1 carries a decodable
+/// JPEG thumbnail of `thumb` size (JPEGInterchangeFormat), like the EXIF thumbnail scanners and cameras write.
+pub fn tiff_image_with_thumbnail(w: u32, h: u32, thumb: (u32, u32)) -> Vec<u8> {
+    const PIXELS_AT: usize = 0x400;
+    let e = Enc(false);
+    let pixels = crate::gradient(w, h);
+    let jpeg = crate::jpeg_image(thumb.0, thumb.1);
+    let jpeg_at = PIXELS_AT + pixels.len() + pixels.len() % 2;
+    let mut buf = vec![0u8; jpeg_at + jpeg.len()];
+    buf[PIXELS_AT..PIXELS_AT + pixels.len()].copy_from_slice(&pixels);
+    buf[jpeg_at..].copy_from_slice(&jpeg);
+    let ifd1_at = 8usize;
+    let ifd1 = jpeg_preview_entries(e, thumb.0, thumb.1, jpeg_at as u32, jpeg.len() as u32);
+    let ifd0_at = put(e, &mut buf, ifd1_at, ifd1, 0);
+    let ifd0 = vec![
+        e.long(0x0100, w),
+        e.long(0x0101, h),
+        Entry {
+            tag: 0x0102,
+            typ: T_SHORT,
+            count: 3,
+            val: [8u16; 3].iter().flat_map(|v| e.u16(*v)).collect(),
+        },
+        e.short(0x0103, 1),
+        e.short(0x0106, 2),
+        e.long(0x0111, PIXELS_AT as u32),
+        e.short(0x0115, 3),
+        e.long(0x0116, h),
+        e.long(0x0117, pixels.len() as u32),
+        e.short(0x011C, 1),
+    ];
+    let end = put(e, &mut buf, ifd0_at, ifd0, ifd1_at as u32);
+    assert!(end <= PIXELS_AT, "low region overflow");
+    buf[0..4].copy_from_slice(b"II*\0");
+    buf[4..8].copy_from_slice(&e.u32(ifd0_at as u32));
+    buf
+}
