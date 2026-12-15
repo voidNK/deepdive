@@ -23,7 +23,6 @@
   "map.clear_area": "Bereich aufheben",
   "map.hint": "Umschalt + Ziehen wählt einen Bereich als Filter",
   "map.error": "Die Karte konnte nicht geladen werden: {error}",
-  "top.info": "Info",
   "panel.left.title": "Spaces und Filter",
   "panel.center.title": "Ergebnisse",
   "panel.right.title": "Details",

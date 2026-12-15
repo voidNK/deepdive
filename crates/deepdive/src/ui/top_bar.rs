@@ -1,4 +1,4 @@
-//! The top bar: logo, free-text search, view switcher and the info button.
+//! The top bar: logo, free-text search, and view switcher.
 
 use eframe::egui::{self, vec2};
 
@@ -7,8 +7,8 @@ use crate::app::{App, View};
 use crate::update::Phase;
 
 const LOGO_SIZE: f32 = 28.0;
-/// Room kept for the view switcher and the info button next to the search field.
-const RIGHT_RESERVED: f32 = 410.0;
+/// The search field never gets narrower than this.
+const MIN_SEARCH_WIDTH: f32 = 160.0;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
@@ -32,24 +32,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         ui.add_space(8.0);
-        let width = (ui.available_width() - RIGHT_RESERVED - index_status::reserved_width(app)).max(160.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut app.lib.form.text)
-                .hint_text(app.cat.tr("top.search_hint"))
-                .desired_width(width),
-        );
-        ui.add_space(8.0);
-        index_status::show(app, ui);
-        ui.add_space(8.0);
-        ui.selectable_value(&mut app.view, View::Grid, app.cat.tr("view.grid"));
-        ui.selectable_value(&mut app.view, View::List, app.cat.tr("view.list"));
-        ui.selectable_value(&mut app.view, View::Map, app.cat.tr("view.map"));
-        if gear_button(ui, app.view == View::Settings, app.cat.tr("view.settings")) {
-            app.view = View::Settings;
-        }
-        if ui.button("i").on_hover_text(app.cat.tr("top.info")).clicked() {
-            app.show_info = !app.show_info;
-        }
+        // Right to left: the settings button hugs the right edge, the search field takes whatever is left. Widgets are
+        // added in reverse, so that they read search, indexing, grid, list, map, settings from left to right.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if gear_button(ui, app.view == View::Settings, app.cat.tr("view.settings")) {
+                app.view = View::Settings;
+            }
+            ui.selectable_value(&mut app.view, View::Map, app.cat.tr("view.map"));
+            ui.selectable_value(&mut app.view, View::List, app.cat.tr("view.list"));
+            ui.selectable_value(&mut app.view, View::Grid, app.cat.tr("view.grid"));
+            ui.add_space(8.0);
+            // the indexing controls keep their own left-to-right order
+            ui.horizontal(|ui| index_status::show(app, ui));
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut app.lib.form.text)
+                    .hint_text(app.cat.tr("top.search_hint"))
+                    .desired_width(ui.available_width().max(MIN_SEARCH_WIDTH)),
+            );
+        });
     });
 }
 

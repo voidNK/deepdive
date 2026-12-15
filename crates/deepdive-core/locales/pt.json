@@ -24,7 +24,6 @@
   "map.clear_area": "Limpar área",
   "map.hint": "Shift + arrastar seleciona uma área como filtro",
   "map.error": "Não foi possível carregar o mapa: {error}",
-  "top.info": "Informações",
   "panel.left.title": "Espaços e filtros",
   "panel.center.title": "Resultados",
   "panel.right.title": "Detalhes",

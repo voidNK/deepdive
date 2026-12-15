@@ -24,7 +24,6 @@
   "map.clear_area": "清除范围",
   "map.hint": "按住 Shift 并拖动可将范围设为筛选条件",
   "map.error": "无法加载地图：{error}",
-  "top.info": "信息",
   "panel.left.title": "空间和筛选",
   "panel.center.title": "结果",
   "panel.right.title": "详情",

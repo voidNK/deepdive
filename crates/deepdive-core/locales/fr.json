@@ -24,7 +24,6 @@
   "map.clear_area": "Effacer la zone",
   "map.hint": "Maj + glisser sélectionne une zone comme filtre",
   "map.error": "La carte n’a pas pu être chargée : {error}",
-  "top.info": "Infos",
   "panel.left.title": "Espaces et filtres",
   "panel.center.title": "Résultats",
   "panel.right.title": "Détails",

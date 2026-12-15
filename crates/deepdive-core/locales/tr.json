@@ -24,7 +24,6 @@
   "map.clear_area": "Alanı temizle",
   "map.hint": "Shift + sürükleme bir alanı filtre olarak seçer",
   "map.error": "Harita yüklenemedi: {error}",
-  "top.info": "Bilgi",
   "panel.left.title": "Alanlar ve filtreler",
   "panel.center.title": "Sonuçlar",
   "panel.right.title": "Ayrıntılar",

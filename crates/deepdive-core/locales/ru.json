@@ -24,7 +24,6 @@
   "map.clear_area": "Сбросить область",
   "map.hint": "Shift + перетаскивание выбирает область как фильтр",
   "map.error": "Не удалось загрузить карту: {error}",
-  "top.info": "Информация",
   "panel.left.title": "Пространства и фильтры",
   "panel.center.title": "Результаты",
   "panel.right.title": "Подробности",

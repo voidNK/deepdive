@@ -9,8 +9,6 @@ use crate::engine::indexer::{IndexStatus, Phase};
 
 /// Width kept in the top bar for the progress text while a job runs.
 pub const PROGRESS_WIDTH: f32 = 330.0;
-/// Width of the "Jetzt indizieren" button, kept free next to the search field.
-pub const BUTTON_RESERVED: f32 = 130.0;
 
 /// `3:07` or `1:02:03`.
 fn clock(secs: u64) -> String {
@@ -79,23 +77,6 @@ fn last_run_text(app: &App, cat: &Catalog) -> Option<(String, bool)> {
         ],
     );
     Some((text, errors != "0"))
-}
-
-/// Pixels the top bar keeps free on the right for the indexing controls.
-pub fn reserved_width(app: &App) -> f32 {
-    if app.is_demo() {
-        return 0.0;
-    }
-    BUTTON_RESERVED
-        + if app.index.is_running() {
-            PROGRESS_WIDTH + 80.0
-        } else {
-            if last_run_text(app, &app.cat).is_some() {
-                LAST_RUN_WIDTH + 20.0
-            } else {
-                0.0
-            }
-        }
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {

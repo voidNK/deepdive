@@ -24,7 +24,6 @@
   "map.clear_area": "Wyczyść obszar",
   "map.hint": "Shift + przeciągnięcie wybiera obszar jako filtr",
   "map.error": "Nie udało się wczytać mapy: {error}",
-  "top.info": "Informacje",
   "panel.left.title": "Przestrzenie i filtry",
   "panel.center.title": "Wyniki",
   "panel.right.title": "Szczegóły",

@@ -24,7 +24,6 @@
   "map.clear_area": "Quitar zona",
   "map.hint": "Mayús + arrastrar selecciona una zona como filtro",
   "map.error": "No se pudo cargar el mapa: {error}",
-  "top.info": "Información",
   "panel.left.title": "Espacios y filtros",
   "panel.center.title": "Resultados",
   "panel.right.title": "Detalles",

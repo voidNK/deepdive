@@ -24,7 +24,6 @@
   "map.clear_area": "Rimuovi area",
   "map.hint": "Maiusc + trascina seleziona un’area come filtro",
   "map.error": "Impossibile caricare la mappa: {error}",
-  "top.info": "Informazioni",
   "panel.left.title": "Spazi e filtri",
   "panel.center.title": "Risultati",
   "panel.right.title": "Dettagli",

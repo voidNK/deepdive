@@ -24,7 +24,6 @@
   "map.clear_area": "範囲を解除",
   "map.hint": "Shift を押しながらドラッグして範囲をフィルターに指定",
   "map.error": "地図を読み込めませんでした: {error}",
-  "top.info": "情報",
   "panel.left.title": "スペースとフィルター",
   "panel.center.title": "結果",
   "panel.right.title": "詳細",

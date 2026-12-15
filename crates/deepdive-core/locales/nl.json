@@ -24,7 +24,6 @@
   "map.clear_area": "Gebied wissen",
   "map.hint": "Shift + slepen kiest een gebied als filter",
   "map.error": "De kaart kon niet worden geladen: {error}",
-  "top.info": "Info",
   "panel.left.title": "Spaces en filters",
   "panel.center.title": "Resultaten",
   "panel.right.title": "Details",

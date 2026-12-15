@@ -23,7 +23,6 @@
   "map.clear_area": "Clear area",
   "map.hint": "Shift + drag selects an area as a filter",
   "map.error": "The map could not be loaded: {error}",
-  "top.info": "Info",
   "panel.left.title": "Spaces and filters",
   "panel.center.title": "Results",
   "panel.right.title": "Details",

@@ -1355,6 +1355,51 @@ fn move_index_to_another_sqlite_file_and_keep_the_old_one() {
     step_until(&mut h, "the hits", |h| h.query_by_label("Hits: 3").is_some());
 }
 
+/// A harness `width` points wide.
+fn harness_width(base: &Path, width: f32) -> Harness<'static, App> {
+    let cfg = Config {
+        language: Some("en".into()),
+        scan_on_start: false,
+        ..Config::default()
+    };
+    let app = App::for_test(Dirs::in_dir(base), cfg);
+    Harness::builder()
+        .with_size([width, 900.0])
+        .with_context_setup(egui_extras::install_image_loaders)
+        .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app)
+}
+
+#[test]
+fn top_bar_has_no_info_button() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, "i").is_none());
+}
+
+#[test]
+fn search_field_grows_with_the_window() {
+    let width_at = |w: f32| {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut h = harness_width(tmp.path(), w);
+        ready(&mut h);
+        h.run();
+        h.get_all_by_role(Role::TextInput).next().unwrap().rect().width()
+    };
+    let (narrow, wide) = (width_at(1000.0), width_at(1600.0));
+    assert!(wide >= narrow + 400.0, "search field: {narrow} at 1000, {wide} at 1600");
+}
+
+#[test]
+fn top_bar_buttons_sit_at_the_right_edge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness_width(tmp.path(), 1600.0);
+    ready(&mut h);
+    h.run();
+    let right = h.get_by_role_and_label(Role::Button, "Settings").rect().right();
+    assert!((1600.0 - 16.0..=1600.0).contains(&right), "gear ends at {right}");
+}
+
 // ---- info dialog and fixed texts ----------------------------------------------------------------------------
 
 #[test]
@@ -1374,9 +1419,17 @@ fn info_dialog_shows_version_and_donation_links() {
     h.get_by_role_and_label(Role::Button, "PayPal");
     h.get_by_role_and_label(Role::Button, "Close").click();
     h.run();
-    h.get_by_role_and_label(Role::Button, "i").click();
+    h.get_by_label("Settings").click();
     h.run();
-    assert_eq!(h.query_all_by_label(&version).count(), 2, "left column and info window");
+    h.get_by_label("Info").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "About deepdive …").click();
+    h.run();
+    assert_eq!(
+        h.query_all_by_label(&version).count(),
+        3,
+        "left column, Info page and info window"
+    );
     h.get_by_role_and_label(Role::Button, "PayPal");
     // Nothing is opened before a click.
     assert!(opener.urls().is_empty());
