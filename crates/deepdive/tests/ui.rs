@@ -891,6 +891,29 @@ mod lightbox {
     }
 
     #[test]
+    fn a_focused_widget_does_not_take_the_keys_of_the_lightbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        key(&mut h, Key::Tab);
+        key(&mut h, Key::Tab);
+        key(&mut h, Key::Space);
+        assert_eq!(mark_of(&h, 0).stars, Some(5), "Space marks the picture");
+        assert_eq!(h.state().lib.lightbox, Some(id_at(&h, 0)), "still open");
+        assert_eq!(
+            h.state().lib.selected,
+            Some(id_at(&h, 0)),
+            "nothing under the backdrop was clicked"
+        );
+        key(&mut h, Key::Num3);
+        assert_eq!(mark_of(&h, 0).stars, Some(3));
+        key(&mut h, Key::Tab);
+        key(&mut h, Key::Escape);
+        assert_eq!(h.state().lib.lightbox, None, "Esc closes");
+    }
+    #[test]
     fn marks_wait_for_a_text_field() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = sample_dir(tmp.path());

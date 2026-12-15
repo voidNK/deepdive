@@ -100,6 +100,7 @@ fn open_lightbox(app: &mut App) {
         app.lib.open_lightbox(id);
     }
 }
+
 /// Back to the plain library view before the next scene sets itself up.
 fn reset(app: &mut App) {
     app.view = View::Grid;

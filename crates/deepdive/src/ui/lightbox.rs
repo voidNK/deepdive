@@ -58,6 +58,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         ctx.data_mut(|d| d.remove::<ViewState>(state_id()));
         return;
     };
+    drop_widget_focus(ctx);
     let mut view: ViewState = ctx.data_mut(|d| *d.get_temp_mut_or_default(state_id()));
     let index = match keys(ctx, &mut app.lib, index, &mut view, app.cfg.space_stars) {
         Some(index) => index,
@@ -97,9 +98,22 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             footer_line(ui, &cat, footer, &app.lib, index, hint);
         });
     if app.lib.lightbox.is_some() {
+        drop_widget_focus(ctx);
         ctx.data_mut(|d| d.insert_temp(state_id(), view));
     } else {
         ctx.data_mut(|d| d.remove::<ViewState>(state_id()));
+    }
+}
+
+/// While the lightbox is open no widget keeps the keyboard focus except a text field: a focused button (after Tab)
+/// would take Space and Enter instead of the lightbox, and it may sit under the backdrop. Done at the start and the
+/// end of every frame, so the widgets of the next frame never see the focus.
+fn drop_widget_focus(ctx: &egui::Context) {
+    if ctx.text_edit_focused() {
+        return;
+    }
+    if let Some(id) = ctx.memory(|m| m.focused()) {
+        ctx.memory_mut(|m| m.surrender_focus(id));
     }
 }
 
@@ -107,7 +121,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 /// sets `space_stars` stars, `1` to `5` stars, `6`, `7`, `8`, `9`, `0` the colours. The same value again takes a mark
 /// off. Returns the index shown now, `None` when the lightbox was closed.
 fn keys(ctx: &egui::Context, lib: &mut Library, index: usize, view: &mut ViewState, space_stars: u8) -> Option<usize> {
-    if ctx.egui_wants_keyboard_input() {
+    if ctx.text_edit_focused() {
         return Some(index);
     }
     let [left, right, fit, close, space] = ctx.input_mut(|i| {
@@ -325,7 +339,8 @@ fn close_button(ui: &mut Ui, rect: Rect, label: &str) -> Response {
     response.on_hover_text(label)
 }
 
-/// Name, position ("12 / 5,000"), date taken and the marks (stars, colour dot) when set; on the right the hint when the original cannot be shown and the
+/// Name, position ("12 / 5,000"), date taken and the marks (stars, colour dot) when set; on the right the hint when
+/// the original cannot be shown and the
 /// library's message (e.g. why the play button could not open a video: the left column is behind the backdrop).
 fn footer_line(ui: &mut Ui, cat: &Catalog, rect: Rect, lib: &Library, index: usize, hint: Option<&str>) {
     let hit = &lib.results.hits[index];
