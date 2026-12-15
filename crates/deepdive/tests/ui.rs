@@ -3123,3 +3123,19 @@ fn last_run_text_sits_beside_the_view_buttons() {
         summary.left()
     );
 }
+
+#[test]
+fn space_stars_setting_is_a_choice_that_saves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(tmp.path());
+    ready(&mut h);
+    h.get_by_label("Settings").click();
+    h.run();
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Stars given by the space key");
+    assert_eq!(combo.value().as_deref(), Some("5"), "default");
+    combo.click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "3").click();
+    h.run();
+    saved_config(&mut h, tmp.path(), |c| c.space_stars == 3);
+}

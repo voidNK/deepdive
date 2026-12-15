@@ -221,6 +221,21 @@ fn general(app: &mut App, ui: &mut egui::Ui) {
         let label = ui.label(cat.tr("settings.check_updates")).id;
         changed |= ui.checkbox(&mut app.cfg.check_updates, "").labelled_by(label).changed();
         ui.end_row();
+
+        let label = ui.label(cat.tr("settings.space_stars")).id;
+        egui::ComboBox::from_id_salt("settings-space-stars")
+            .selected_text(app.cfg.space_stars.to_string())
+            .width(80.0)
+            .show_ui(ui, |ui| {
+                for n in 1..=5u8 {
+                    changed |= ui
+                        .selectable_value(&mut app.cfg.space_stars, n, n.to_string())
+                        .changed();
+                }
+            })
+            .response
+            .labelled_by(label);
+        ui.end_row();
     });
     let ctx = ui.ctx().clone();
     if let Some(choice) = language

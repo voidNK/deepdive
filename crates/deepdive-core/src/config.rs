@@ -31,6 +31,8 @@ pub struct Config {
     pub tile_cache_mb: u32,
     /// Look for a new version at startup.
     pub check_updates: bool,
+    /// How many stars the space key gives in the lightbox (1 to 5).
+    pub space_stars: u8,
     /// The store the index lived in before the last move, kept until the user deletes it (or says to keep it).
     pub old_store: Option<OldStore>,
     /// Outgoing mail (the password lives in the keychain, never here).
@@ -227,6 +229,7 @@ impl Default for Config {
             tile_url: DEFAULT_TILE_URL.into(),
             tile_cache_mb: 500,
             check_updates: true,
+            space_stars: 5,
             old_store: None,
             mail: MailConfig::default(),
             ollama: OllamaConfig::default(),
@@ -240,6 +243,7 @@ impl Config {
         let text = std::fs::read_to_string(path)?;
         let mut cfg: Config = serde_json::from_str(&text)?;
         cfg.tile_cache_mb = cfg.tile_cache_mb.clamp(*TILE_CACHE_MB.start(), *TILE_CACHE_MB.end());
+        cfg.space_stars = cfg.space_stars.clamp(1, 5);
         if !valid_tile_url(&cfg.tile_url) {
             cfg.tile_url = DEFAULT_TILE_URL.into();
         }
@@ -308,6 +312,20 @@ mod tests {
         std::fs::write(&p, r#"{"meta_workers": 3}"#).unwrap();
         let c = Config::load(&p).unwrap();
         assert_eq!((c.language, c.theme, c.grid_tile), (None, ThemeChoice::System, 160));
+    }
+
+    #[test]
+    fn space_stars_default_to_five_and_are_clamped() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, "{}").unwrap();
+        assert_eq!(Config::load(&p).unwrap().space_stars, 5);
+        std::fs::write(&p, r#"{"space_stars": 0}"#).unwrap();
+        assert_eq!(Config::load(&p).unwrap().space_stars, 1);
+        std::fs::write(&p, r#"{"space_stars": 9}"#).unwrap();
+        assert_eq!(Config::load(&p).unwrap().space_stars, 5);
+        std::fs::write(&p, r#"{"space_stars": 3}"#).unwrap();
+        assert_eq!(Config::load(&p).unwrap().space_stars, 3);
     }
 
     #[test]

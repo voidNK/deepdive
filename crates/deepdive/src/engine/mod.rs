@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use deepdive_core::model::{FileId, Root, RootId, Space, SpaceId};
+use deepdive_core::model::{FileId, Mark, Root, RootId, Space, SpaceId};
 use deepdive_core::query::{Facet, FolderScope, MapCluster, MapRequest, Page, Query, SearchPage};
 use deepdive_core::store::{FileDetail, FolderAdded, IndexStats, Store, SubFolder};
 
@@ -75,6 +75,11 @@ pub enum Request {
     },
     DeleteSavedSearch(i64),
     RequeueThumbsNone,
+    /// Writes the star and colour mark of a file (the full new mark).
+    SetMark {
+        id: FileId,
+        mark: Mark,
+    },
     /// `epoch` comes back in the answer, so that the answer of an earlier store can be told from the current one.
     ResetInterrupted {
         holder: String,
@@ -519,6 +524,9 @@ fn admin(store: &dyn Store, request: Request, out: &Out) {
             );
             refresh_saved(store, out);
         }
+        Request::SetMark { id, mark } => {
+            done(out, "mark.set", store.set_mark(id, mark).map(|()| String::new()));
+        }
         Request::RequeueThumbsNone => {
             done(
                 out,
@@ -834,6 +842,38 @@ mod tests {
             _ => None,
         });
         assert_eq!(names, ["Urlaub"]);
+    }
+
+    #[test]
+    fn set_mark_reaches_the_store() {
+        use deepdive_core::model::MarkColor;
+        let (store, _, _dirs) = store_with(&[("A", 2)]);
+        let (engine, _) = engine(store);
+        engine.send(search(1, 0));
+        let id = wait(&engine, |r| match r {
+            Reply::Search { r#gen: 1, result, .. } => Some(result.unwrap().hits[0].id),
+            _ => None,
+        });
+        let mark = Mark {
+            stars: Some(4),
+            color: Some(MarkColor::Blue),
+        };
+        engine.send(Request::SetMark { id, mark });
+        wait(&engine, |r| match r {
+            Reply::Done {
+                what: "mark.set",
+                result,
+            } => Some(result.unwrap()),
+            _ => None,
+        });
+        engine.send(search(2, 0));
+        let hit_mark = wait(&engine, |r| match r {
+            Reply::Search { r#gen: 2, result, .. } => {
+                result.unwrap().hits.into_iter().find(|h| h.id == id).map(|h| h.mark)
+            }
+            _ => None,
+        });
+        assert_eq!(hit_mark, mark);
     }
 
     #[test]

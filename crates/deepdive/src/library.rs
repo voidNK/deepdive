@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use deepdive_core::i18n::Catalog;
-use deepdive_core::model::{FileId, Root, RootId, Space, SpaceFolder, SpaceId};
+use deepdive_core::model::{FileId, Mark, MarkColor, Root, RootId, Space, SpaceFolder, SpaceId};
 use deepdive_core::query::{Facet, FolderScope, GpsFilter, MapRequest, Page, Query, SortField};
 use deepdive_core::store::{FileDetail, FolderAdded, IndexStats, SubFolder};
 
@@ -234,6 +234,7 @@ fn failure_text(cat: &Catalog, what: &str, error: &str) -> String {
         "root.relocated" => "root.relocated.failed",
         "search.saved" => "search.saved.failed",
         "search.deleted" => "search.deleted.failed",
+        "mark.set" => "mark.failed",
         "thumbs.requeued" => "thumbs.requeued.failed",
         "index.reset_failed" => {
             return cat.trf("status.with_detail", &[("text", cat.tr(what)), ("error", error)]);
@@ -850,6 +851,7 @@ impl Library {
                 Err(e) => self.say(cat.trf("status.failed", &[("error", &e)]), true, now),
             },
             Reply::Done { what, result } => match result {
+                Ok(_) if what == "mark.set" => {}
                 Ok(detail) => {
                     if is_delete(what) {
                         let confirmed = self.pending_deletes.pop_front().unwrap_or_default();
@@ -875,6 +877,9 @@ impl Library {
                         self.pending_deletes.pop_front();
                     }
                     self.say(failure_text(cat, what, &e), true, now);
+                    if what == "mark.set" {
+                        self.research();
+                    }
                 }
             },
             // Details of a file that is not selected any more are dropped.
@@ -1033,6 +1038,25 @@ impl Library {
                 }
             }
         }
+    }
+
+    /// Stars `n` (1 to 5) for file `id`; the same value again takes them off. The hit is patched at once.
+    pub fn toggle_stars(&mut self, id: FileId, n: u8) {
+        self.change_mark(id, |m| m.stars = if m.stars == Some(n) { None } else { Some(n) });
+    }
+
+    /// Colour `c` for file `id`; the same colour again takes it off.
+    pub fn toggle_color(&mut self, id: FileId, c: MarkColor) {
+        self.change_mark(id, |m| m.color = if m.color == Some(c) { None } else { Some(c) });
+    }
+
+    fn change_mark(&mut self, id: FileId, change: impl FnOnce(&mut Mark)) {
+        let Some(hit) = self.results.hits.iter_mut().find(|h| h.id == id) else {
+            return;
+        };
+        change(&mut hit.mark);
+        let mark = hit.mark;
+        self.outbox.push(Request::SetMark { id, mark });
     }
 
     pub fn delete_saved(&mut self, id: i64) {
@@ -1194,6 +1218,128 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    fn lib_with_hits(n: u64) -> Library {
+        let mut lib = library();
+        lib.results.hits = (0..n)
+            .map(|i| deepdive_core::query::Hit {
+                id: i as FileId,
+                name: format!("f{i}"),
+                rel_path: format!("f{i}"),
+                root_id: 1,
+                kind: deepdive_core::model::FileKind::Image,
+                taken_at: None,
+                make: None,
+                model: None,
+                lat: None,
+                lon: None,
+                has_thumb: false,
+                mark: Default::default(),
+            })
+            .collect();
+        lib
+    }
+
+    fn set_marks(lib: &Library) -> Vec<(FileId, Mark)> {
+        lib.outbox
+            .iter()
+            .filter_map(|r| match r {
+                Request::SetMark { id, mark } => Some((*id, *mark)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn toggle_stars_sets_and_clears() {
+        let mut lib = lib_with_hits(3);
+        lib.toggle_stars(1, 3);
+        assert_eq!(lib.results.hits[1].mark.stars, Some(3), "patched at once");
+        assert_eq!(
+            set_marks(&lib),
+            [(
+                1,
+                Mark {
+                    stars: Some(3),
+                    color: None
+                }
+            )]
+        );
+        lib.toggle_stars(1, 3);
+        assert_eq!(lib.results.hits[1].mark.stars, None);
+        assert_eq!(set_marks(&lib).len(), 2);
+        assert_eq!(set_marks(&lib)[1].1, Mark::default());
+        lib.toggle_stars(1, 4);
+        lib.toggle_stars(1, 2);
+        assert_eq!(lib.results.hits[1].mark.stars, Some(2), "another value replaces");
+        assert_eq!(lib.results.hits[0].mark, Mark::default(), "other hits stay");
+    }
+
+    #[test]
+    fn toggle_color_is_independent_of_stars() {
+        let mut lib = lib_with_hits(2);
+        lib.toggle_stars(0, 5);
+        lib.toggle_color(0, MarkColor::Green);
+        let want = Mark {
+            stars: Some(5),
+            color: Some(MarkColor::Green),
+        };
+        assert_eq!(lib.results.hits[0].mark, want);
+        assert_eq!(set_marks(&lib).last(), Some(&(0, want)), "the whole new mark is sent");
+        lib.toggle_color(0, MarkColor::Green);
+        assert_eq!(lib.results.hits[0].mark.color, None);
+        assert_eq!(lib.results.hits[0].mark.stars, Some(5), "stars stay");
+        lib.toggle_color(0, MarkColor::Red);
+        lib.toggle_stars(0, 5);
+        assert_eq!(lib.results.hits[0].mark.color, Some(MarkColor::Red), "colour stays");
+    }
+
+    #[test]
+    fn marking_an_unknown_file_does_nothing() {
+        let mut lib = lib_with_hits(1);
+        lib.toggle_stars(99, 3);
+        lib.toggle_color(99, MarkColor::Red);
+        assert!(lib.outbox.is_empty());
+    }
+
+    #[test]
+    fn marks_are_held_back_while_the_index_is_moved() {
+        let store: Arc<dyn deepdive_core::store::Store> =
+            Arc::new(deepdive_core::store::SqliteStore::open_in_memory().unwrap());
+        let engine = Engine::start(store, Arc::new(|| {}));
+        let mut lib = lib_with_hits(1);
+        lib.hold_writes = true;
+        lib.toggle_stars(0, 2);
+        lib.flush(&engine);
+        assert!(
+            matches!(lib.outbox.as_slice(), [Request::SetMark { .. }]),
+            "the mark waits"
+        );
+        lib.hold_writes = false;
+        lib.flush(&engine);
+        assert!(lib.outbox.is_empty());
+    }
+
+    #[test]
+    fn a_stored_mark_is_quiet_and_a_failed_one_says_so_and_reloads() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let now = Instant::now();
+        let mut lib = lib_with_hits(1);
+        lib.handle(done("mark.set", Ok("")), &cat, now);
+        assert!(lib.status.is_none(), "no text");
+        assert!(lib.outbox.is_empty(), "no new search");
+        lib.handle(done("mark.set", Err("disk full")), &cat, now);
+        let s = lib.status.as_ref().unwrap();
+        assert!(
+            s.error && s.text.contains("disk full") && s.text.contains("mark"),
+            "{}",
+            s.text
+        );
+        assert!(
+            lib.outbox.iter().any(|r| matches!(r, Request::Search { .. })),
+            "the real state is loaded again"
+        );
     }
 
     #[test]
