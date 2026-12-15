@@ -12,7 +12,8 @@ between the two.
 - Photos (JPEG, PNG, GIF, WebP, TIFF, HEIC, many RAW formats) and videos (with ffprobe).
 - Result grid with thumbnails or a list; details column with every metadata field of a file.
 - Lightbox: a double click shows a picture large; the arrow keys or a click beside it page through the hits, the
-  mouse wheel zooms in. Videos open in the default player.
+  mouse wheel zooms in, F fits it. Videos open in the default player. Mark pictures: Space gives stars, 1 to 5 give
+  that many, 6 to 9 and 0 give a colour; stars and colours show in the grid and the list and are search filters.
 - Map of the photos with GPS: clusters, drag to pan, wheel to zoom, Shift-drag to select an area.
 - Spaces that group folders; recursive indexing from the app (manual, at start, at an interval) with progress.
   deepdive never writes into your media folders.
@@ -114,7 +115,8 @@ the settings); without it these files get a placeholder.
    part of several spaces is indexed once. Use "Index now" to scan again; the settings can also index at start and
    at an interval. While a run is going, the top bar shows its progress; click it for details.
 3. **Search.** Type in the top bar to search names, descriptions and keywords. The filters in the left column
-   narrow the results by type, camera, date, GPS and more; "+ more filters …" adds lens, exposure, tags, etc.
+   narrow the results by type, camera, date, GPS and more; "+ more filters …" adds lens, exposure, tags, the star and
+   colour marks you gave, etc.
    "Save as …" keeps a search for later. The results come as a grid or a list; select a file to see all its metadata
    (including every raw field) on the right, open it, show it in the file manager, or search for similar files.
 4. **Settings.** Language, appearance, indexing options, the paths of `ffprobe` and `ffmpeg`, the storage

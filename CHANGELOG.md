@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Top bar: the info button is gone (the information stays reachable under Settings → Info and via the version
+  label); the index buttons sit right-aligned, and the search field takes the free width.
+- Marks: in the lightbox, Space gives stars (the number is set in the settings, 5 by default), 1 to 5 give that many
+  stars, 6 to 9 and 0 give a colour (red, yellow, green, blue, purple); the same key again takes the mark off. Stars
+  and colours show in the lightbox, on the tiles and in the list, and the search form can filter by stars and colour.
+  Marks live in the index and survive re-indexing. F fits the picture (it was 0 before).
+
 ## 0.1.0-rc.8 – 2026-12-15 (pre-release)
 
 - Lightbox: a double click opens a picture large; the arrow keys or a click beside the picture page through the hits,
