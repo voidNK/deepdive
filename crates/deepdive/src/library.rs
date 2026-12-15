@@ -74,6 +74,17 @@ enum PickFor {
 
 type Picked = (PickFor, Option<PathBuf>);
 
+/// A mark the user set and the store may not have shown in a search answer yet.
+struct PendingMark {
+    /// The latest wanted value.
+    mark: Mark,
+    /// `SetMark` requests sent for the file whose answer is still missing.
+    outstanding: u32,
+    /// Set when the last answer arrived: the search generation then current. An answer of a later generation was
+    /// asked after the write, so it shows the stored value and the entry can go.
+    settled_at: Option<u64>,
+}
+
 pub struct Library {
     pub spaces: Vec<Space>,
     pub roots: Vec<Root>,
@@ -160,6 +171,13 @@ pub struct Library {
     outbox: Vec<Request>,
     /// One entry per sent `DeleteSpace` / `RemoveFolder` (answered in order): the roots the user saw in the question.
     pending_deletes: VecDeque<HashSet<RootId>>,
+    /// Marks the user set that the store may not show in a search answer yet (searches and `SetMark` run on different
+    /// threads, so an answer can overtake a write). Laid over every arriving search answer.
+    marks: HashMap<FileId, PendingMark>,
+    /// One entry per sent `SetMark` (answered in order): its file.
+    mark_queue: VecDeque<FileId>,
+    /// A `SetMark` failed; one search follows once no `SetMark` is outstanding.
+    mark_failed: bool,
     picker: Arc<dyn FolderPicker>,
     pick_tx: Sender<Picked>,
     pick_rx: Receiver<Picked>,
@@ -298,6 +316,9 @@ impl Library {
             started: false,
             outbox: Vec::new(),
             pending_deletes: VecDeque::new(),
+            marks: HashMap::new(),
+            mark_queue: VecDeque::new(),
+            mark_failed: false,
             picker,
             pick_tx,
             pick_rx,
@@ -326,6 +347,9 @@ impl Library {
     pub fn store_changed(&mut self) {
         self.outbox.retain(|r| !writes(r));
         self.pending_deletes.clear();
+        self.marks.clear();
+        self.mark_queue.clear();
+        self.mark_failed = false;
         self.dialog = None;
         self.confirmed_deletions.clear();
         self.doomed_roots.clear();
@@ -769,7 +793,8 @@ impl Library {
 
     fn handle(&mut self, reply: Reply, cat: &Catalog, now: Instant) {
         match reply {
-            reply @ Reply::Search { .. } => {
+            mut reply @ Reply::Search { .. } => {
+                self.overlay_marks(&mut reply);
                 // new hits: the lightbox closes when its file is not among them any more
                 if self.results.apply(reply) && self.lightbox.is_some_and(|id| self.results.index_of(id).is_none()) {
                     self.lightbox = None;
@@ -851,7 +876,7 @@ impl Library {
                 Err(e) => self.say(cat.trf("status.failed", &[("error", &e)]), true, now),
             },
             Reply::Done { what, result } => match result {
-                Ok(_) if what == "mark.set" => {}
+                Ok(_) if what == "mark.set" => self.mark_answered(false),
                 Ok(detail) => {
                     if is_delete(what) {
                         let confirmed = self.pending_deletes.pop_front().unwrap_or_default();
@@ -878,7 +903,7 @@ impl Library {
                     }
                     self.say(failure_text(cat, what, &e), true, now);
                     if what == "mark.set" {
-                        self.research();
+                        self.mark_answered(true);
                     }
                 }
             },
@@ -1054,9 +1079,59 @@ impl Library {
         let Some(hit) = self.results.hits.iter_mut().find(|h| h.id == id) else {
             return;
         };
-        change(&mut hit.mark);
-        let mark = hit.mark;
+        // the wanted value is the base: the hit may still show an older answer
+        let mut mark = self.marks.get(&id).map_or(hit.mark, |p| p.mark);
+        change(&mut mark);
+        hit.mark = mark;
+        let p = self.marks.entry(id).or_insert(PendingMark {
+            mark,
+            outstanding: 0,
+            settled_at: None,
+        });
+        p.mark = mark;
+        p.outstanding += 1;
+        p.settled_at = None;
+        self.mark_queue.push_back(id);
         self.outbox.push(Request::SetMark { id, mark });
+    }
+
+    /// Lays the marks not yet stored over a search answer (and forgets those an answer asked later already shows).
+    fn overlay_marks(&mut self, reply: &mut Reply) {
+        let Reply::Search {
+            r#gen,
+            result: Ok(page),
+            ..
+        } = reply
+        else {
+            return;
+        };
+        self.marks
+            .retain(|_, p| !p.settled_at.is_some_and(|settled| *r#gen > settled));
+        for hit in &mut page.hits {
+            if let Some(p) = self.marks.get(&hit.id) {
+                hit.mark = p.mark;
+            }
+        }
+    }
+
+    /// The answer to the oldest sent `SetMark`. A failure forgets the wanted value of its file; one search follows
+    /// once no `SetMark` is outstanding any more (an earlier one would not see the writes still queued).
+    fn mark_answered(&mut self, failed: bool) {
+        if let Some(id) = self.mark_queue.pop_front() {
+            if failed {
+                self.marks.remove(&id);
+            } else if let Some(p) = self.marks.get_mut(&id) {
+                p.outstanding = p.outstanding.saturating_sub(1);
+                if p.outstanding == 0 {
+                    p.settled_at = Some(self.gen_no);
+                }
+            }
+        }
+        self.mark_failed |= failed;
+        if self.mark_failed && self.mark_queue.is_empty() {
+            self.mark_failed = false;
+            self.research();
+        }
     }
 
     pub fn delete_saved(&mut self, id: i64) {
@@ -1340,6 +1415,95 @@ mod tests {
             lib.outbox.iter().any(|r| matches!(r, Request::Search { .. })),
             "the real state is loaded again"
         );
+    }
+
+    fn page_reply(lib: &Library, gen_no: u64, ids: &[FileId]) -> Reply {
+        Reply::Search {
+            r#gen: gen_no,
+            page: Page {
+                offset: 0,
+                limit: PAGE_SIZE,
+            },
+            result: Ok(deepdive_core::query::SearchPage {
+                total: ids.len() as u64,
+                hits: ids
+                    .iter()
+                    .map(|&i| {
+                        let mut h = lib.results.hits[0].clone();
+                        h.id = i;
+                        h.mark = Mark::default();
+                        h
+                    })
+                    .collect(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_stale_answer_does_not_undo_a_fresh_mark() {
+        let (cat, now) = (Catalog::load(deepdive_core::i18n::Lang::En), Instant::now());
+        let mut lib = lib_with_hits(2);
+        lib.research();
+        let g = lib.gen_no;
+        lib.toggle_stars(1, 3);
+        // an answer asked before the write, with the old mark
+        let stale = page_reply(&lib, g, &[0, 1]);
+        lib.handle(stale, &cat, now);
+        assert_eq!(lib.results.hits[1].mark.stars, Some(3), "the new mark stays");
+        // the next press works on the new value
+        lib.toggle_color(1, MarkColor::Red);
+        assert_eq!(
+            set_marks(&lib).last(),
+            Some(&(
+                1,
+                Mark {
+                    stars: Some(3),
+                    color: Some(MarkColor::Red)
+                }
+            )),
+            "the stars are not lost"
+        );
+        lib.toggle_stars(1, 3);
+        assert_eq!(lib.results.hits[1].mark.stars, None, "the same press clears");
+    }
+
+    #[test]
+    fn a_failed_mark_reloads_once_all_writes_are_done() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let now = Instant::now();
+        let mut lib = lib_with_hits(2);
+        lib.toggle_stars(0, 1);
+        lib.toggle_stars(1, 2);
+        lib.outbox.clear();
+        lib.handle(done("mark.set", Err("busy")), &cat, now);
+        assert!(lib.outbox.is_empty(), "a write is still outstanding");
+        assert!(!lib.marks.contains_key(&0), "the failed one is forgotten");
+        lib.handle(done("mark.set", Ok("")), &cat, now);
+        let searches = lib
+            .outbox
+            .iter()
+            .filter(|r| matches!(r, Request::Search { .. }))
+            .count();
+        assert_eq!(searches, 1, "one search after the last answer");
+    }
+
+    #[test]
+    fn a_stored_mark_is_forgotten_after_a_later_search() {
+        let (cat, now) = (Catalog::load(deepdive_core::i18n::Lang::En), Instant::now());
+        let mut lib = lib_with_hits(1);
+        lib.research();
+        lib.toggle_stars(0, 2);
+        lib.handle(done("mark.set", Ok("")), &cat, now);
+        let before = page_reply(&lib, lib.gen_no, &[0]);
+        lib.handle(before, &cat, now);
+        assert!(
+            lib.marks.contains_key(&0),
+            "an answer asked before the write does not count"
+        );
+        lib.research();
+        let after = page_reply(&lib, lib.gen_no, &[0]);
+        lib.handle(after, &cat, now);
+        assert!(lib.marks.is_empty(), "no leak");
     }
 
     #[test]
