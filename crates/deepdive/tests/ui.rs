@@ -788,6 +788,226 @@ mod lightbox {
         h.run();
     }
 
+    fn mark_of(h: &Harness<'static, App>, index: usize) -> deepdive_core::model::Mark {
+        h.state().lib.results.hits[index].mark
+    }
+
+    #[test]
+    fn space_sets_the_default_stars_and_again_clears_them() {
+        use deepdive_core::model::Mark;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        key(&mut h, Key::Space);
+        assert_eq!(mark_of(&h, 0).stars, Some(5), "the default is five stars");
+        key(&mut h, Key::Space);
+        assert_eq!(mark_of(&h, 0), Mark::default());
+    }
+
+    #[test]
+    fn space_uses_the_configured_stars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let cfg = Config {
+            language: Some("en".into()),
+            scan_on_start: false,
+            space_stars: 2,
+            ..Config::default()
+        };
+        let app = App::for_test(Dirs::in_dir(tmp.path()), cfg);
+        let mut h = Harness::builder()
+            .with_size([1440.0, 900.0])
+            .with_context_setup(egui_extras::install_image_loaders)
+            .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app);
+        h.state_mut().set_folder_picker(Arc::new(FixedPicker::folder(&dir)));
+        ready(&mut h);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        key(&mut h, Key::Space);
+        assert_eq!(mark_of(&h, 0).stars, Some(2));
+    }
+
+    #[test]
+    fn number_keys_set_stars_and_colours() {
+        use deepdive_core::model::MarkColor;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        key(&mut h, Key::Num3);
+        assert_eq!(mark_of(&h, 0).stars, Some(3));
+        key(&mut h, Key::Num8);
+        assert_eq!(mark_of(&h, 0).color, Some(MarkColor::Green));
+        key(&mut h, Key::Num8);
+        let mark = mark_of(&h, 0);
+        assert_eq!((mark.stars, mark.color), (Some(3), None), "the stars stay");
+        key(&mut h, Key::Num0);
+        assert_eq!(mark_of(&h, 0).color, Some(MarkColor::Purple));
+        for (k, c) in [
+            (Key::Num6, MarkColor::Red),
+            (Key::Num7, MarkColor::Yellow),
+            (Key::Num9, MarkColor::Blue),
+        ] {
+            key(&mut h, k);
+            assert_eq!(mark_of(&h, 0).color, Some(c));
+        }
+        // only the shown picture is marked
+        assert_eq!(mark_of(&h, 1), Default::default());
+    }
+
+    #[test]
+    fn f_fits_the_picture_and_zero_no_longer_does() {
+        use deepdive_core::model::MarkColor;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        let id = id_at(&h, 0);
+        step_until(&mut h, "the full-size image", |h| full_ready(h, id).is_some());
+        h.run();
+        let strip = |h: &Harness<'static, App>| h.get_by_role_and_label(Role::Button, "Next image").rect().width();
+        let fitted = strip(&h);
+        // wheel zoom on the picture
+        h.input_mut().events.push(eframe::egui::Event::PointerMoved(ON_PICTURE));
+        h.input_mut().events.push(eframe::egui::Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Point,
+            delta: eframe::egui::vec2(0.0, 200.0),
+            modifiers: eframe::egui::Modifiers::NONE,
+            phase: eframe::egui::TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Unknown,
+        });
+        h.run();
+        let zoomed = strip(&h);
+        assert!(zoomed < fitted, "zoomed in: {zoomed} vs {fitted}");
+        key(&mut h, Key::Num0);
+        assert_eq!(strip(&h), zoomed, "0 does not fit any more");
+        assert_eq!(mark_of(&h, 0).color, Some(MarkColor::Purple));
+        key(&mut h, Key::F);
+        assert_eq!(strip(&h), fitted, "F fits");
+    }
+
+    #[test]
+    fn marks_wait_for_a_text_field() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        h.get_by_label("+ more filters …").click();
+        h.run();
+        let id = id_of(&h, "bild1.jpg");
+        h.get_all_by_role_and_label(Role::TextInput, "Text")
+            .next()
+            .unwrap()
+            .focus();
+        h.run();
+        h.state_mut().lib.open_lightbox(id);
+        h.run();
+        for k in [Key::Space, Key::Num3, Key::Num6] {
+            key(&mut h, k);
+        }
+        assert_eq!(h.state().lib.results.hits[1].mark, Default::default());
+    }
+
+    #[test]
+    fn marks_reach_the_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        open_at(&mut h, 0);
+        let id = id_at(&h, 0);
+        key(&mut h, Key::Num4);
+        key(&mut h, Key::Num7);
+        let store = h.state().store().unwrap().clone();
+        step_until(&mut h, "the stored mark", |_| {
+            let page = store
+                .search(
+                    &deepdive_core::query::Query::default(),
+                    deepdive_core::query::Page { offset: 0, limit: 10 },
+                )
+                .unwrap();
+            page.hits.iter().any(|x| {
+                x.id == id && x.mark.stars == Some(4) && x.mark.color == Some(deepdive_core::model::MarkColor::Yellow)
+            })
+        });
+    }
+
+    #[test]
+    fn the_colour_filter_keeps_only_the_marked_hits() {
+        use deepdive_core::model::{Mark, MarkColor};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        let store = h.state().store().unwrap().clone();
+        store
+            .set_mark(
+                id_at(&h, 0),
+                Mark {
+                    stars: Some(2),
+                    color: Some(MarkColor::Red),
+                },
+            )
+            .unwrap();
+        store
+            .set_mark(
+                id_at(&h, 1),
+                Mark {
+                    stars: Some(5),
+                    color: Some(MarkColor::Blue),
+                },
+            )
+            .unwrap();
+        h.get_by_label("+ more filters …").click();
+        h.run();
+        h.get_all_by_role_and_label(Role::ComboBox, "Mark colour")
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.get_by_label("Red").click();
+        step_until(&mut h, "only the red hit", |h| h.query_by_label("Hits: 1").is_some());
+        assert_eq!(h.state().lib.results.hits[0].mark.color, Some(MarkColor::Red));
+        assert_eq!(h.state().lib.form.mark_color, Some(MarkColor::Red));
+    }
+
+    #[test]
+    fn the_stars_filter_keeps_hits_with_at_least_that_many() {
+        use deepdive_core::model::{Mark, MarkColor};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = sample_dir(tmp.path());
+        let mut h = harness_picking(tmp.path(), &dir);
+        seed(&mut h, &dir);
+        let store = h.state().store().unwrap().clone();
+        for (i, stars) in [(0, 2u8), (1, 4)] {
+            store
+                .set_mark(
+                    id_at(&h, i),
+                    Mark {
+                        stars: Some(stars),
+                        color: Some(MarkColor::Red),
+                    },
+                )
+                .unwrap();
+        }
+        h.get_by_label("+ more filters …").click();
+        h.run();
+        h.get_all_by_role_and_label(Role::ComboBox, "Mark stars")
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.get_by_label("3+").click();
+        step_until(&mut h, "one hit with three stars or more", |h| {
+            h.query_by_label("Hits: 1").is_some()
+        });
+        assert_eq!(h.state().lib.results.hits[0].mark.stars, Some(4));
+    }
+
     #[test]
     fn double_click_opens_the_lightbox() {
         let tmp = tempfile::tempdir().unwrap();

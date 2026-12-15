@@ -2,7 +2,7 @@
 
 use chrono::{Datelike, NaiveDate};
 use deepdive_core::i18n::Catalog;
-use deepdive_core::model::TagNs;
+use deepdive_core::model::{MarkColor, TagNs};
 use deepdive_core::query::{SortField, TagOp};
 use std::cell::Cell;
 
@@ -120,6 +120,17 @@ fn opt_row(ui: &mut egui::Ui, label: &str, value: &mut Option<String>, width: f3
         .labelled_by(l.id);
     *value = (!text.is_empty()).then_some(text);
     ui.end_row();
+}
+
+/// Catalog key of the name of a mark colour.
+pub(super) fn color_key(color: MarkColor) -> &'static str {
+    match color {
+        MarkColor::Red => "mark.color.red",
+        MarkColor::Yellow => "mark.color.yellow",
+        MarkColor::Green => "mark.color.green",
+        MarkColor::Blue => "mark.color.blue",
+        MarkColor::Purple => "mark.color.purple",
+    }
 }
 
 fn ns_key(ns: TagNs) -> &'static str {
@@ -321,6 +332,42 @@ fn iptc(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
                 ui.selectable_value(&mut f.min_rating, None, cat.tr("filter.any"));
                 for n in 1..=5u8 {
                     ui.selectable_value(&mut f.min_rating, Some(n), format!("{n}+"));
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+
+        let label = ui.label(cat.tr("form.mark_stars"));
+        egui::ComboBox::from_id_salt("min_mark_stars")
+            .selected_text(
+                f.min_mark_stars
+                    .map_or_else(|| cat.tr("filter.any").to_string(), |n| format!("{n}+")),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut f.min_mark_stars, None, cat.tr("filter.any"));
+                for n in 1..=5u8 {
+                    ui.selectable_value(&mut f.min_mark_stars, Some(n), format!("{n}+"));
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+
+        let label = ui.label(cat.tr("form.mark_color"));
+        egui::ComboBox::from_id_salt("mark_color")
+            .selected_text(
+                f.mark_color
+                    .map_or_else(|| cat.tr("filter.any"), |c| cat.tr(color_key(c))),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut f.mark_color, None, cat.tr("filter.any"));
+                for c in MarkColor::ALL {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                        super::marks::paint_color_dot(ui.painter(), rect.center(), 5.5, c);
+                        ui.selectable_value(&mut f.mark_color, Some(c), cat.tr(color_key(c)));
+                    });
                 }
             })
             .response

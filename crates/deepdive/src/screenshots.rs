@@ -83,16 +83,23 @@ fn open_filters(app: &mut App) {
     form.taken_from = chrono::NaiveDate::from_ymd_opt(2021, 1, 1);
 }
 
-/// Shows the first photo in the lightbox (the demo has no full-size images: its thumbnail and the hint).
+/// Shows the first photo in the lightbox (the demo has no full-size images: its thumbnail and the hint), marked with
+/// four stars and a green colour so that the footer shows both (only the shown hit, not the index).
 fn open_lightbox(app: &mut App) {
     app.view = View::Grid;
-    let hits = &app.lib.results.hits;
-    let photo = hits.iter().find(|h| h.kind == deepdive_core::model::FileKind::Image);
-    if let Some(id) = photo.or(hits.first()).map(|h| h.id) {
+    let hits = &mut app.lib.results.hits;
+    let photo = hits
+        .iter()
+        .position(|h| h.kind == deepdive_core::model::FileKind::Image);
+    if let Some(hit) = photo.or(Some(0)).and_then(|i| hits.get_mut(i)) {
+        hit.mark = deepdive_core::model::Mark {
+            stars: Some(4),
+            color: Some(deepdive_core::model::MarkColor::Green),
+        };
+        let id = hit.id;
         app.lib.open_lightbox(id);
     }
 }
-
 /// Back to the plain library view before the next scene sets itself up.
 fn reset(app: &mut App) {
     app.view = View::Grid;

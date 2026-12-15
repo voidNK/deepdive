@@ -8,7 +8,9 @@ use std::sync::Arc;
 use anyhow::Context;
 use chrono::{DateTime, Datelike, Timelike};
 use deepdive_core::i18n::Catalog;
-use deepdive_core::model::{Extracted, FileKind, MediaMeta, RawTag, RootId, RootStatus, TagNs, Thumb, ThumbSource};
+use deepdive_core::model::{
+    Extracted, FileKind, Mark, MarkColor, MediaMeta, RawTag, RootId, RootStatus, TagNs, Thumb, ThumbSource,
+};
 use deepdive_core::store::{FolderAdded, ScannedFile, SqliteStore, Store, ThumbResult};
 use image::ExtendedColorType;
 use image::codecs::jpeg::JpegEncoder;
@@ -597,6 +599,13 @@ pub fn build(files: usize, cat: &Catalog, progress: impl Fn(usize)) -> anyhow::R
             })
             .collect::<anyhow::Result<_>>()?;
         store.save_extracted(&results)?;
+        for p in &pending {
+            let i = index_of(&p.rel_path).context("demo file without a number")?;
+            let mark = demo_mark(i);
+            if mark != Mark::default() {
+                store.set_mark(p.id, mark)?;
+            }
+        }
         done += pending.len();
         progress(files + done.min(files));
     }
@@ -641,6 +650,17 @@ pub fn build(files: usize, cat: &Catalog, progress: impl Fn(usize)) -> anyhow::R
         store.set_root_status(*root, RootStatus::Online, Some(now))?;
     }
     Ok(Arc::new(store))
+}
+
+/// The mark of demo file `i`: about 15 % have stars, about 10 % a colour (independent of each other). Derived from
+/// the number alone, so every build marks the same files.
+fn demo_mark(i: usize) -> Mark {
+    let h = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let h = (h ^ (h >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let h = h ^ (h >> 32);
+    let stars = (h % 100 < 15).then(|| (h / 100 % 5) as u8 + 1);
+    let color = (h / 500 % 100 < 10).then(|| MarkColor::ALL[(h / 50_000 % 5) as usize]);
+    Mark { stars, color }
 }
 
 #[cfg(test)]
@@ -691,6 +711,28 @@ mod tests {
             })
             .count();
         assert!(with_thumb >= 490, "{with_thumb} of 500 have a thumbnail");
+    }
+
+    #[test]
+    fn demo_marks_some_files_the_same_way_every_time() {
+        let page = Page { offset: 0, limit: 1000 };
+        let marks = |s: &Arc<dyn Store>| {
+            let mut v: Vec<_> = s
+                .search(&Query::default(), page)
+                .unwrap()
+                .hits
+                .into_iter()
+                .map(|h| (h.name, h.mark))
+                .collect();
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            v
+        };
+        let (a, b) = (marks(&built(1000)), marks(&built(1000)));
+        assert_eq!(a, b);
+        let stars = a.iter().filter(|(_, m)| m.stars.is_some()).count();
+        let colors = a.iter().filter(|(_, m)| m.color.is_some()).count();
+        assert!((100..200).contains(&stars), "{stars} files with stars");
+        assert!((50..150).contains(&colors), "{colors} files with a colour");
     }
 
     #[test]

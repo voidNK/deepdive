@@ -2,7 +2,7 @@
 //! plus "find similar" queries. No drawing here.
 
 use chrono::NaiveDate;
-use deepdive_core::model::{FileKind, SpaceId, TagNs};
+use deepdive_core::model::{FileKind, MarkColor, SpaceId, TagNs};
 use deepdive_core::query::{FolderScope, GpsFilter, Match, NumRange, Query, SortField, TagCond, TagOp};
 use deepdive_core::store::FileDetail;
 
@@ -120,6 +120,10 @@ pub struct SearchForm {
     pub keywords_any: bool,
     pub tags: Vec<TagRow>,
     pub min_rating: Option<u8>,
+    /// The star mark (set in the lightbox): at least this many stars.
+    pub min_mark_stars: Option<u8>,
+    /// The colour mark.
+    pub mark_color: Option<MarkColor>,
     pub only_errors: bool,
     pub space: Option<SpaceId>,
     /// A single folder chosen in the sidebar: the space it was clicked under (for the highlight; `None` when no
@@ -177,6 +181,8 @@ impl Default for SearchForm {
             keywords_any: false,
             tags: Vec::new(),
             min_rating: None,
+            min_mark_stars: None,
+            mark_color: None,
             only_errors: false,
             space: None,
             folder: None,
@@ -459,9 +465,8 @@ impl SearchForm {
             caption_contains: opt(&self.caption),
             job_id: opt(&self.job_id),
             min_rating: self.min_rating,
-            // not part of the form yet
-            min_mark_stars: None,
-            mark_color: None,
+            min_mark_stars: self.min_mark_stars,
+            mark_color: self.mark_color,
             tags,
             path_contains: opt(&self.path_contains),
             only_errors: self.only_errors,
@@ -523,6 +528,8 @@ impl SearchForm {
                 })
                 .collect(),
             min_rating: q.min_rating,
+            min_mark_stars: q.min_mark_stars,
+            mark_color: q.mark_color,
             only_errors: q.only_errors,
             // one selection only: a folder wins over a space
             space: if q.folder.is_some() { None } else { q.space },
@@ -887,6 +894,8 @@ mod tests {
                 row("Flash", TagOp::Exists, ""),
             ],
             min_rating: Some(4),
+            min_mark_stars: Some(2),
+            mark_color: Some(MarkColor::Yellow),
             only_errors: true,
             space: Some(7),
             sort: SortField::Size,
@@ -900,6 +909,7 @@ mod tests {
         let q = full_form().to_query().unwrap();
         assert_eq!(q.persons, ["Anna", "Bob"]);
         assert_eq!(q.size_bytes.min, Some(1_234_567.0));
+        assert_eq!((q.min_mark_stars, q.mark_color), (Some(2), Some(MarkColor::Yellow)));
         let back = SearchForm::from_query(&q);
         assert_eq!(back.exposure_min, "1/1000");
         assert_eq!(back.f_max, "2.8");

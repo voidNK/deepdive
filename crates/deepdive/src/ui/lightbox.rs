@@ -4,13 +4,14 @@
 //! be loaded) the thumbnail is shown enlarged. The zoom and paging maths are the pure functions at the end.
 
 use deepdive_core::i18n::Catalog;
-use deepdive_core::model::FileKind;
+use deepdive_core::model::{FileKind, Mark, MarkColor};
 use deepdive_core::query::Hit;
 use eframe::egui::{
     self, Align, Color32, Id, Key, Layout, Modifiers, Order, Pos2, Rect, Response, RichText, Sense, Stroke, Ui,
     UiBuilder, Vec2, pos2, vec2,
 };
 
+use super::marks;
 use super::results::{placeholder, short_date};
 use crate::app::App;
 use crate::gallery::Thumb;
@@ -33,6 +34,8 @@ const BACKDROP_ALPHA: u8 = 230;
 /// Edge of the close button and its distance from the corner.
 const CLOSE_SIZE: f32 = 36.0;
 const CLOSE_MARGIN: f32 = 16.0;
+/// Height of the stars and the dot in the footer.
+const MARK_H: f32 = 16.0;
 /// Radius of the play button of a video.
 const PLAY_RADIUS: f32 = 44.0;
 /// Size of the placeholder symbol of a file without thumbnail.
@@ -56,7 +59,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let mut view: ViewState = ctx.data_mut(|d| *d.get_temp_mut_or_default(state_id()));
-    let index = match keys(ctx, &mut app.lib, index, &mut view) {
+    let index = match keys(ctx, &mut app.lib, index, &mut view, app.cfg.space_stars) {
         Some(index) => index,
         None => {
             app.lib.close_lightbox();
@@ -100,17 +103,35 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// The keys of the open lightbox (not while a text field has the keyboard): ← / → page, `0` fits, Esc closes.
-/// Returns the index shown now, `None` when the lightbox was closed.
-fn keys(ctx: &egui::Context, lib: &mut Library, index: usize, view: &mut ViewState) -> Option<usize> {
+/// The keys of the open lightbox (not while a text field has the keyboard): ← / → page, `F` fits, Esc closes, Space
+/// sets `space_stars` stars, `1` to `5` stars, `6`, `7`, `8`, `9`, `0` the colours. The same value again takes a mark
+/// off. Returns the index shown now, `None` when the lightbox was closed.
+fn keys(ctx: &egui::Context, lib: &mut Library, index: usize, view: &mut ViewState, space_stars: u8) -> Option<usize> {
     if ctx.egui_wants_keyboard_input() {
         return Some(index);
     }
-    let [left, right, fit, close] = ctx.input_mut(|i| {
-        [Key::ArrowLeft, Key::ArrowRight, Key::Num0, Key::Escape].map(|key| i.consume_key(Modifiers::NONE, key))
+    let [left, right, fit, close, space] = ctx.input_mut(|i| {
+        [Key::ArrowLeft, Key::ArrowRight, Key::F, Key::Escape, Key::Space]
+            .map(|key| i.consume_key(Modifiers::NONE, key))
     });
     if close {
         return None;
+    }
+    let id = lib.results.hits[index].id;
+    if space {
+        lib.toggle_stars(id, space_stars.clamp(1, 5));
+    }
+    let star_keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+    for (n, key) in (1u8..).zip(star_keys) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+            lib.toggle_stars(id, n);
+        }
+    }
+    let color_keys = [Key::Num6, Key::Num7, Key::Num8, Key::Num9, Key::Num0];
+    for (color, key) in MarkColor::ALL.into_iter().zip(color_keys) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+            lib.toggle_color(id, color);
+        }
     }
     if fit {
         *view = ViewState::default();
@@ -304,7 +325,7 @@ fn close_button(ui: &mut Ui, rect: Rect, label: &str) -> Response {
     response.on_hover_text(label)
 }
 
-/// Name, position ("12 / 5,000") and date taken; on the right the hint when the original cannot be shown and the
+/// Name, position ("12 / 5,000"), date taken and the marks (stars, colour dot) when set; on the right the hint when the original cannot be shown and the
 /// library's message (e.g. why the play button could not open a video: the left column is behind the backdrop).
 fn footer_line(ui: &mut Ui, cat: &Catalog, rect: Rect, lib: &Library, index: usize, hint: Option<&str>) {
     let hit = &lib.results.hits[index];
@@ -331,6 +352,12 @@ fn footer_line(ui: &mut Ui, cat: &Catalog, rect: Rect, lib: &Library, index: usi
             if let Some(date) = hit.taken_at.as_deref() {
                 ui.add_space(16.0);
                 label(ui, RichText::new(short_date(date)).color(WEAK));
+            }
+            if hit.mark != Mark::default() {
+                ui.add_space(16.0);
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(marks::mark_width(hit.mark, MARK_H), MARK_H), Sense::hover());
+                marks::paint_mark(ui.painter(), rect.left_center(), hit.mark, MARK_H);
             }
         },
     );

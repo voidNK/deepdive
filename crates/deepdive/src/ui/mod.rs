@@ -9,6 +9,7 @@ mod filters;
 mod index_status;
 mod lightbox;
 mod map;
+mod marks;
 mod results;
 mod screens;
 mod settings;

@@ -2,12 +2,13 @@
 //! the sortable list. Both are virtually scrolled; pages and thumbnails are only asked for what is on screen.
 
 use deepdive_core::i18n::Catalog;
-use deepdive_core::model::{FileId, FileKind};
+use deepdive_core::model::{FileId, FileKind, Mark};
 use deepdive_core::query::{Hit, SortField};
-use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, vec2};
+use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use egui_extras::{Column, TableBuilder};
 
 use super::filters::{combo, sort_key};
+use super::marks;
 use crate::app::{App, View};
 use crate::gallery::{Gallery, Thumb};
 use crate::library::{Dialog, Library};
@@ -248,6 +249,7 @@ fn tile_widget(
     if hit.kind == FileKind::Video {
         video_badge(&painter, image_rect);
     }
+    tile_marks(&painter, image_rect, hit.mark);
     if selected {
         painter.rect_stroke(
             image_rect.expand(1.0),
@@ -271,6 +273,29 @@ fn tile_widget(
         visuals.text_color(),
     );
     response
+}
+
+/// The marks on a tile: the colour dot in the top right corner, the stars in a dark pill in the bottom right one.
+fn tile_marks(painter: &egui::Painter, image_rect: Rect, mark: Mark) {
+    if let Some(color) = mark.color {
+        let c = image_rect.right_top() + vec2(-13.0, 13.0);
+        painter.circle_filled(c, 9.0, Color32::from_black_alpha(150));
+        marks::paint_color_dot(painter, c, 6.5, color);
+    }
+    if let Some(n) = mark.stars {
+        let h = 12.0;
+        let pill = Rect::from_min_size(
+            image_rect.right_bottom() - vec2(marks::stars_width(n, h) + 14.0, h + 12.0),
+            vec2(marks::stars_width(n, h) + 10.0, h + 6.0),
+        );
+        painter.rect_filled(pill, pill.height() / 2.0, Color32::from_black_alpha(150));
+        marks::paint_mark(
+            painter,
+            pill.left_center() + vec2(5.0, 0.0),
+            Mark { color: None, ..mark },
+            h,
+        );
+    }
 }
 
 /// The small play symbol in the corner of a video tile.
@@ -339,6 +364,7 @@ fn list(ui: &mut Ui, lib: &mut Library, cat: &Catalog) {
         .sense(Sense::click())
         .resizable(true)
         .auto_shrink([false, false])
+        .column(Column::initial(90.0).at_least(40.0).clip(true))
         .column(Column::initial(240.0).at_least(80.0).clip(true))
         .column(Column::initial(150.0).at_least(80.0).clip(true))
         .column(Column::initial(160.0).at_least(80.0).clip(true))
@@ -356,6 +382,7 @@ fn list(ui: &mut Ui, lib: &mut Library, cat: &Catalog) {
     table
         .header(row_h, |mut header| {
             for (title, field) in [
+                ("results.col.mark", None),
                 ("sort.name", Some(SortField::Name)),
                 ("sort.taken_at", Some(SortField::TakenAt)),
                 ("sort.make", Some(SortField::Make)),
@@ -388,6 +415,14 @@ fn list(ui: &mut Ui, lib: &mut Library, cat: &Catalog) {
                     FileKind::Image => "filter.photos",
                     FileKind::Video => "filter.videos",
                 };
+                let mark = hit.mark;
+                row.col(|ui| {
+                    if mark != Mark::default() {
+                        let h = 12.0;
+                        let cell = ui.max_rect();
+                        marks::paint_mark(ui.painter(), pos2(cell.min.x, cell.center().y), mark, h);
+                    }
+                });
                 for text in [
                     hit.name.as_str(),
                     date.as_deref().unwrap_or(""),
