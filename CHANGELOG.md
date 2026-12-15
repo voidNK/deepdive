@@ -7,7 +7,9 @@
 - Marks: in the lightbox, Space gives stars (the number is set in the settings, 5 by default), 1 to 5 give that many
   stars, 6 to 9 and 0 give a colour (red, yellow, green, blue, purple); the same key again takes the mark off. Stars
   and colours show in the lightbox, on the tiles and in the list, and the search form can filter by stars and colour.
-  Marks live in the index and survive re-indexing. F fits the picture (it was 0 before).
+  Marks live in the index and survive re-indexing. An existing index is updated once when it is opened (schema 3);
+  older deepdive versions then refuse it, which matters for a PostgreSQL index shared by several machines. F fits
+  the picture (it was 0 before).
 
 ## 0.1.0-rc.8 – 2026-12-15 (pre-release)
 

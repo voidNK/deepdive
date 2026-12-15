@@ -1494,7 +1494,7 @@ fn running_settings_work_continues_across_page_switches() {
     release.send(()).unwrap();
     let shown = other.join("deepdive.sqlite").display().to_string();
     step_until(&mut h, "the picked folder", |h| {
-        // egui exposes the hint as no label; the top bar field is the first text input in the tree
+        // egui exposes the hint as no label
         h.get_all_by_role(Role::TextInput)
             .any(|n| n.value().as_deref() == Some(shown.as_str()))
     });
@@ -1524,7 +1524,7 @@ fn settings_fit_a_narrower_window() {
     h.get_by_label("Browse …").click();
     let shown = other.join("deepdive.sqlite").display().to_string();
     step_until(&mut h, "the picked folder", |h| {
-        // egui exposes the hint as no label; the top bar field is the first text input in the tree
+        // egui exposes the hint as no label
         h.get_all_by_role(Role::TextInput)
             .any(|n| n.value().as_deref() == Some(shown.as_str()))
     });
@@ -1572,7 +1572,7 @@ fn move_index_to_another_sqlite_file_and_keep_the_old_one() {
     let target = other.join("deepdive.sqlite");
     let shown = target.display().to_string();
     step_until(&mut h, "the picked folder", |h| {
-        // egui exposes the hint as no label; the top bar field is the first text input in the tree
+        // egui exposes the hint as no label
         h.get_all_by_role(Role::TextInput)
             .any(|n| n.value().as_deref() == Some(shown.as_str()))
     });

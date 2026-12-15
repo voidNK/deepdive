@@ -340,8 +340,8 @@ fn close_button(ui: &mut Ui, rect: Rect, label: &str) -> Response {
 }
 
 /// Name, position ("12 / 5,000"), date taken and the marks (stars, colour dot) when set; on the right the hint when
-/// the original cannot be shown and the
-/// library's message (e.g. why the play button could not open a video: the left column is behind the backdrop).
+/// the original cannot be shown and the library's message (e.g. why the play button could not open a video: the left
+/// column is behind the backdrop).
 fn footer_line(ui: &mut Ui, cat: &Catalog, rect: Rect, lib: &Library, index: usize, hint: Option<&str>) {
     let hit = &lib.results.hits[index];
     let sep = cat.tr("num.thousands_sep");

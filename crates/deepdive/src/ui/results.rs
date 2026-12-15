@@ -283,7 +283,9 @@ fn tile_marks(painter: &egui::Painter, image_rect: Rect, mark: Mark) {
         marks::paint_color_dot(painter, c, 6.5, color);
     }
     if let Some(n) = mark.stars {
-        let h = 12.0;
+        // smaller stars on a small tile, so the pill stays clear of the play symbol at the bottom left
+        let room = image_rect.width() - 30.0 - 10.0;
+        let h = (room / marks::stars_width(n, 1.0)).clamp(6.0, 12.0);
         let pill = Rect::from_min_size(
             image_rect.right_bottom() - vec2(marks::stars_width(n, h) + 14.0, h + 12.0),
             vec2(marks::stars_width(n, h) + 10.0, h + 6.0),
