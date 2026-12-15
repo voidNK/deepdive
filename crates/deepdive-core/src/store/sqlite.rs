@@ -22,7 +22,7 @@ use super::{
 use super::{SubFolder, sort_subfolders, subfolder_prefix};
 use crate::extract::{EXTRACTOR_VERSION, IO_ERROR_PREFIX, VANISHED_ERROR};
 use crate::model::{
-    Extracted, FileId, MediaMeta, RawTag, Root, RootId, RootStatus, Space, SpaceFolder, SpaceId, TagNs, Thumb,
+    Extracted, FileId, Mark, MediaMeta, RawTag, Root, RootId, RootStatus, Space, SpaceFolder, SpaceId, TagNs, Thumb,
     ThumbSource,
 };
 use crate::paths::normalize_root;
@@ -1110,6 +1110,16 @@ impl Store for SqliteStore {
         self.with_tx(|tx| recount(tx, root))
     }
 
+    fn set_mark(&self, id: FileId, mark: Mark) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute(
+                "UPDATE file SET mark_stars = ?1, mark_color = ?2 WHERE id = ?3",
+                rusqlite::params![mark.stars.map(i64::from), mark.color.map(|c| c.as_str()), id],
+            )?;
+            Ok(())
+        })
+    }
+
     fn search(&self, q: &Query, page: Page) -> Result<SearchPage> {
         let (wh, params) = compile_where(q, &SqliteDialect);
         let c = lock(&self.reader)?;
@@ -1129,7 +1139,7 @@ impl Store for SqliteStore {
         let n = params.len();
         let sql = format!(
             "SELECT f.id, f.name, f.rel_path, f.root_id, f.kind, f.taken_at, f.make, f.model, f.lat, f.lon, \
-             EXISTS (SELECT 1 FROM thumbnail th WHERE th.file_id = f.id) FROM file f {wh} \
+             EXISTS (SELECT 1 FROM thumbnail th WHERE th.file_id = f.id), f.mark_stars, f.mark_color FROM file f {wh} \
              ORDER BY ({col} IS NULL), {col} {dir}, f.id LIMIT ?{} OFFSET ?{}",
             n + 1,
             n + 2
@@ -1152,6 +1162,7 @@ impl Store for SqliteStore {
                     lat: r.get(8)?,
                     lon: r.get(9)?,
                     has_thumb: r.get(10)?,
+                    mark: Mark::from_db(r.get(11)?, r.get::<_, Option<String>>(12)?.as_deref()),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1524,6 +1535,8 @@ mod tests {
                  CREATE VIRTUAL TABLE file_fts USING fts5(name, title, headline, description, keywords, persons, \
                  place, tokenize = 'unicode61 remove_diacritics 2');
                  INSERT INTO file_fts (rowid, name) SELECT id, name FROM file;
+                 ALTER TABLE file DROP COLUMN mark_stars;
+                 ALTER TABLE file DROP COLUMN mark_color;
                  UPDATE schema_version SET version = 1;",
             )
             .unwrap();
@@ -1539,6 +1552,44 @@ mod tests {
             s.count_for_test("SELECT COUNT(*) FROM file_fts WHERE file_fts MATCH 'perez'"),
             1
         );
+    }
+
+    #[test]
+    fn upgrade_from_schema_2_adds_empty_marks() {
+        let d = tempdir().unwrap();
+        let p = d.path().join("v2.sqlite");
+        let media = d.path().join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        {
+            let s = SqliteStore::open(&p).unwrap();
+            let a = s.create_space("A").unwrap();
+            let FolderAdded::NewRoot(r) = s.add_folder(a, &media).unwrap() else {
+                panic!()
+            };
+            s.upsert_scanned(r, &[sf("a.jpg", 1)]).unwrap();
+        }
+        // what a schema 2 index looks like: no mark columns
+        Connection::open(&p)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE file DROP COLUMN mark_stars;
+                 ALTER TABLE file DROP COLUMN mark_color;
+                 UPDATE schema_version SET version = 2;",
+            )
+            .unwrap();
+        let s = SqliteStore::open(&p).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 3);
+        let page = Page { offset: 0, limit: 10 };
+        let hits = s.search(&Query::default(), page).unwrap().hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "a.jpg");
+        assert_eq!(hits[0].mark, Mark::default());
+        let m = Mark {
+            stars: Some(2),
+            color: None,
+        };
+        s.set_mark(hits[0].id, m).unwrap();
+        assert_eq!(s.search(&Query::default(), page).unwrap().hits[0].mark, m);
     }
 
     #[test]

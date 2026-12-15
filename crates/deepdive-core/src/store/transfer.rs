@@ -25,7 +25,7 @@ pub struct TableSpec {
 
 use ColType::{Blob, Int, Real, Text};
 
-/// Columns of `file`: 13 bookkeeping columns, then the 41 `META_COLS`, then `location`.
+/// Columns of `file`: 13 bookkeeping columns, then the 41 `META_COLS`, then `location` and the two mark columns.
 pub(crate) const FILE_COLS: &[(&str, ColType)] = &[
     ("id", Int),
     ("root_id", Int),
@@ -82,6 +82,8 @@ pub(crate) const FILE_COLS: &[(&str, ColType)] = &[
     ("country_code", Text),
     ("event", Text),
     ("location", Text),
+    ("mark_stars", Int),
+    ("mark_color", Text),
 ];
 
 /// Index of `META_COLS[0]` in [`FILE_COLS`].
@@ -488,6 +490,14 @@ mod tests {
             })
             .collect();
         s.save_extracted(&results).unwrap();
+        // a few marks, so the copies have to carry them
+        for (i, p) in pending.iter().enumerate().filter(|(i, _)| i % 7 == 0) {
+            let mark = crate::model::Mark {
+                stars: Some((i % 5) as u8 + 1),
+                color: (i % 2 == 0).then_some(crate::model::MarkColor::ALL[i % 5]),
+            };
+            s.set_mark(p.id, mark).unwrap();
+        }
         let thumbs: Vec<_> = pending
             .iter()
             .enumerate()
@@ -578,6 +588,10 @@ mod tests {
         let d = dump(&dst);
         assert_eq!(d, dump(&src));
         assert!(d.iter().all(|(_, rows)| !rows.is_empty()), "fixture fills every table");
+        assert_eq!(
+            dst.count_for_test("SELECT COUNT(*) FROM file WHERE mark_stars IS NOT NULL"),
+            8
+        );
         for q in [text("Urlaub"), text("muller"), tag_q()] {
             let h = hits(&src, &q);
             assert!(!h.is_empty());

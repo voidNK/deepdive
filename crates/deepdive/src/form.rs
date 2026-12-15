@@ -459,6 +459,9 @@ impl SearchForm {
             caption_contains: opt(&self.caption),
             job_id: opt(&self.job_id),
             min_rating: self.min_rating,
+            // not part of the form yet
+            min_mark_stars: None,
+            mark_color: None,
             tags,
             path_contains: opt(&self.path_contains),
             only_errors: self.only_errors,

@@ -418,6 +418,14 @@ fn compile_conds(q: &Query, b: &mut Builder) {
         let ph = b.p(SqlValue::Int(r as i64));
         b.conds.push(format!("f.rating >= {ph}"));
     }
+    if let Some(s) = q.min_mark_stars {
+        let ph = b.p(SqlValue::Int(s as i64));
+        b.conds.push(format!("f.mark_stars >= {ph}"));
+    }
+    if let Some(c) = q.mark_color {
+        let ph = b.text(c.as_str());
+        b.conds.push(format!("f.mark_color = {ph}"));
+    }
     for t in &q.tags {
         b.tag(t);
     }
@@ -455,6 +463,23 @@ mod tests {
             &PgDialect,
         );
         assert!(w.contains("$1::int8"), "{w}");
+    }
+
+    #[test]
+    fn mark_filters_compile_to_conditions() {
+        use crate::model::MarkColor;
+        let q = Query {
+            min_mark_stars: Some(4),
+            mark_color: Some(MarkColor::Red),
+            ..Query::default()
+        };
+        let (w, p) = compile_where(&q, &SqliteDialect);
+        assert_eq!(p.len(), 2);
+        assert!(w.contains("f.mark_stars >= ?1"), "{w}");
+        assert!(w.contains("f.mark_color = ?2"), "{w}");
+        let (w, _) = compile_where(&q, &PgDialect);
+        assert!(w.contains("f.mark_stars >= $1::int8"), "{w}");
+        assert!(w.contains("f.mark_color = $2::text"), "{w}");
     }
 
     #[test]

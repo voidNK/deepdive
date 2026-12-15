@@ -1341,6 +1341,7 @@ mod tests {
                     lat: None,
                     lon: None,
                     has_thumb: false,
+                    mark: Default::default(),
                 })
                 .collect()
         };
@@ -1573,6 +1574,7 @@ mod tests {
                 lat: None,
                 lon: None,
                 has_thumb: false,
+                mark: Default::default(),
             })
             .collect();
         assert!(lib.lightbox_wanted().is_empty(), "closed: nothing");

@@ -9,7 +9,7 @@ pub use sql::{
     Dialect, PgDialect, SqlValue, SqliteDialect, compile_map_clusters, compile_where, fold_search, fts_expression,
 };
 
-use crate::model::{FileId, FileKind, RootId, SpaceId, TagNs};
+use crate::model::{FileId, FileKind, Mark, MarkColor, RootId, SpaceId, TagNs};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NumRange {
@@ -126,6 +126,10 @@ pub struct Query {
     pub caption_contains: Option<String>,
     pub job_id: Option<String>,
     pub min_rating: Option<u8>,
+    /// Only files the user marked with at least this many stars.
+    pub min_mark_stars: Option<u8>,
+    /// Only files with this colour mark.
+    pub mark_color: Option<MarkColor>,
     pub tags: Vec<TagCond>,
     pub path_contains: Option<String>,
     pub only_errors: bool,
@@ -167,6 +171,8 @@ impl Default for Query {
             caption_contains: None,
             job_id: None,
             min_rating: None,
+            min_mark_stars: None,
+            mark_color: None,
             tags: Vec::new(),
             path_contains: None,
             only_errors: false,
@@ -218,6 +224,7 @@ pub struct Hit {
     pub lat: Option<f64>,
     pub lon: Option<f64>,
     pub has_thumb: bool,
+    pub mark: Mark,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -243,6 +250,42 @@ pub enum Facet {
 mod tests {
     use super::sql::fts_expression;
     use super::*;
+
+    #[test]
+    fn old_saved_query_without_marks_loads_and_new_filters_roundtrip() {
+        let mut v = serde_json::to_value(Query::default()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        assert!(o.remove("min_mark_stars").is_some());
+        assert!(o.remove("mark_color").is_some());
+        let back: Query = serde_json::from_value(v).unwrap();
+        assert_eq!((back.min_mark_stars, back.mark_color), (None, None));
+        let q = Query {
+            min_mark_stars: Some(4),
+            mark_color: Some(MarkColor::Purple),
+            ..Query::default()
+        };
+        let json = serde_json::to_value(&q).unwrap();
+        assert_eq!(json["mark_color"], "purple");
+        assert_eq!(serde_json::from_value::<Query>(json).unwrap(), q);
+        assert_eq!(serde_json::to_string(&MarkColor::Red).unwrap(), "\"red\"");
+    }
+
+    #[test]
+    fn mark_colors_parse_their_database_text() {
+        for c in MarkColor::ALL {
+            assert_eq!(MarkColor::parse(c.as_str()), Some(c));
+        }
+        assert_eq!(MarkColor::parse("pink"), None);
+        assert_eq!(Mark::from_db(Some(6), Some("pink")), Mark::default());
+        assert_eq!(Mark::from_db(Some(0), None), Mark::default());
+        assert_eq!(
+            Mark::from_db(Some(2), Some("green")),
+            Mark {
+                stars: Some(2),
+                color: Some(MarkColor::Green)
+            }
+        );
+    }
 
     #[test]
     fn old_saved_query_without_folder_loads() {

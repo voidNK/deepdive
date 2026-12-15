@@ -87,6 +87,8 @@ macro_rules! contract_test_list {
                 lock_expiry_uses_db_clock,
                 heartbeat_extends_and_unlock_releases,
                 upsert_marks_changed_files_pending_only,
+                marks_are_saved_and_survive_reindex,
+                search_filters_by_mark,
                 save_extracted_roundtrip,
                 save_error_sets_state_and_message,
                 nul_text_in_one_file_does_not_block_the_batch,
@@ -507,6 +509,112 @@ pub(crate) mod store_cases {
         assert_eq!(p[0].rel_path, "b.jpg");
         assert_eq!(p[0].kind, FileKind::Image);
         assert_eq!(s.roots().unwrap()[0].file_count, 2);
+    }
+
+    fn marks_of(s: &dyn Store, rel: &str) -> Vec<crate::model::Mark> {
+        let q = crate::query::Query {
+            path_contains: Some(rel.into()),
+            ..Default::default()
+        };
+        let page = crate::query::Page { offset: 0, limit: 10 };
+        s.search(&q, page).unwrap().hits.into_iter().map(|h| h.mark).collect()
+    }
+
+    pub(crate) fn marks_are_saved_and_survive_reindex(h: &dyn Harness) {
+        use crate::model::{Mark, MarkColor};
+        let s = h.store();
+        let (r, _d) = root(h);
+        s.upsert_scanned(r, &[sf("a.jpg", 1)]).unwrap();
+        let id = id_of(s, r, "a.jpg");
+        assert_eq!(marks_of(s, "a.jpg"), vec![Mark::default()]);
+        let m = Mark {
+            stars: Some(4),
+            color: Some(MarkColor::Blue),
+        };
+        s.set_mark(id, m).unwrap();
+        assert_eq!(marks_of(s, "a.jpg"), vec![m]);
+        // the file changes on disk: re-indexed and read again, the mark stays
+        s.upsert_scanned(r, &[sf("a.jpg", 99)]).unwrap();
+        assert_eq!(marks_of(s, "a.jpg"), vec![m]);
+        let mut e = Extracted::default();
+        e.meta.make = Some("Canon".into());
+        s.save_extracted(&[(id, Ok(e))]).unwrap();
+        assert_eq!(marks_of(s, "a.jpg"), vec![m]);
+        s.set_mark(id, Mark::default()).unwrap();
+        assert_eq!(marks_of(s, "a.jpg"), vec![Mark::default()]);
+        assert_eq!(
+            count(
+                h,
+                "SELECT COUNT(*) FROM file WHERE id = ?1 AND mark_stars IS NULL AND mark_color IS NULL",
+                id
+            ),
+            1
+        );
+    }
+
+    pub(crate) fn search_filters_by_mark(h: &dyn Harness) {
+        use crate::model::{Mark, MarkColor};
+        use crate::query::{Page, Query};
+        let s = h.store();
+        let (r, _d) = root(h);
+        s.upsert_scanned(r, &[sf("red3.jpg", 1), sf("five.jpg", 1), sf("none.jpg", 1)])
+            .unwrap();
+        s.set_mark(
+            id_of(s, r, "red3.jpg"),
+            Mark {
+                stars: Some(3),
+                color: Some(MarkColor::Red),
+            },
+        )
+        .unwrap();
+        s.set_mark(
+            id_of(s, r, "five.jpg"),
+            Mark {
+                stars: Some(5),
+                color: None,
+            },
+        )
+        .unwrap();
+        let names = |q: Query| -> Vec<String> {
+            let mut v: Vec<_> = s
+                .search(&q, Page { offset: 0, limit: 10 })
+                .unwrap()
+                .hits
+                .into_iter()
+                .map(|h| h.name)
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(Query::default()).len(), 3);
+        assert_eq!(
+            names(Query {
+                min_mark_stars: Some(4),
+                ..Default::default()
+            }),
+            vec!["five.jpg"]
+        );
+        assert_eq!(
+            names(Query {
+                min_mark_stars: Some(3),
+                ..Default::default()
+            }),
+            vec!["five.jpg", "red3.jpg"]
+        );
+        assert_eq!(
+            names(Query {
+                mark_color: Some(MarkColor::Red),
+                ..Default::default()
+            }),
+            vec!["red3.jpg"]
+        );
+        assert!(
+            names(Query {
+                mark_color: Some(MarkColor::Green),
+                ..Default::default()
+            })
+            .is_empty()
+        );
     }
 
     pub(crate) fn save_extracted_roundtrip(h: &dyn Harness) {

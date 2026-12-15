@@ -1040,6 +1040,9 @@ mod tests {
         fn update_root_count(&self, root: RootId) -> anyhow::Result<()> {
             self.inner.update_root_count(root)
         }
+        fn set_mark(&self, id: FileId, mark: crate::model::Mark) -> anyhow::Result<()> {
+            self.inner.set_mark(id, mark)
+        }
         fn search(&self, q: &Query, page: Page) -> anyhow::Result<SearchPage> {
             self.inner.search(q, page)
         }

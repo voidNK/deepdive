@@ -179,6 +179,7 @@ mod tests {
             lat: None,
             lon: None,
             has_thumb: false,
+            mark: Default::default(),
         }
     }
 

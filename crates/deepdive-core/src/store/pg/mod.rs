@@ -27,7 +27,7 @@ use super::{
 use super::{SubFolder, sort_subfolders, subfolder_prefix};
 use crate::config::{PgConfig, SslMode};
 use crate::extract::{EXTRACTOR_VERSION, IO_ERROR_PREFIX, VANISHED_ERROR};
-use crate::model::{Extracted, FileId, Root, RootId, RootStatus, Space, SpaceFolder, SpaceId, Thumb};
+use crate::model::{Extracted, FileId, Mark, Root, RootId, RootStatus, Space, SpaceFolder, SpaceId, Thumb};
 use crate::paths::normalize_root;
 use crate::query::sql::fold_search;
 use crate::query::{Facet, MapCluster, MapRequest, Page, Query, SearchPage};
@@ -877,6 +877,18 @@ impl Store for PgStore {
         self.with_tx(|tx| recount(tx, root))
     }
 
+    fn set_mark(&self, id: FileId, mark: Mark) -> Result<()> {
+        let stars = mark.stars.map(i64::from);
+        let color = mark.color.map(|c| c.as_str());
+        self.with_tx(|tx| {
+            tx.execute(
+                "UPDATE file SET mark_stars = $1, mark_color = $2 WHERE id = $3",
+                &[&stars, &color, &id],
+            )?;
+            Ok(())
+        })
+    }
+
     fn search(&self, q: &Query, page: Page) -> Result<SearchPage> {
         read::search(self, q, page)
     }
@@ -1138,6 +1150,8 @@ mod tests {
         first.save_extracted(&[(id, Ok(e))]).unwrap();
         // a 0.1.0-rc.3 index: schema 1, full-text documents without the copyright
         first.exec_for_test("UPDATE file_fts SET doc = to_tsvector('simple', 'a jpg')");
+        first.exec_for_test("ALTER TABLE file DROP COLUMN mark_stars");
+        first.exec_for_test("ALTER TABLE file DROP COLUMN mark_color");
         first.exec_for_test("UPDATE schema_version SET version = 1");
         drop(first);
         let s = PgStore::connect_url(&url, &schema, SslMode::Disable).unwrap();
@@ -1148,6 +1162,37 @@ mod tests {
         };
         let page = crate::query::Page { offset: 0, limit: 10 };
         assert_eq!(s.search(&q, page).unwrap().hits.len(), 1);
+    }
+
+    #[test]
+    fn upgrade_from_schema_2_adds_empty_marks() {
+        let Some(url) = pg_test_url() else { return };
+        let schema = format!("dd_test_{}", uuid::Uuid::new_v4().simple());
+        let _guard = Cleanup::new(&url, &[&format!("DROP SCHEMA IF EXISTS {schema} CASCADE")]);
+        let media = tempfile::tempdir().unwrap();
+        let first = PgStore::connect_url(&url, &schema, SslMode::Disable).unwrap();
+        let a = first.create_space("A").unwrap();
+        let FolderAdded::NewRoot(r) = first.add_folder(a, media.path()).unwrap() else {
+            panic!()
+        };
+        first.upsert_scanned(r, &[sf("a.jpg", 1)]).unwrap();
+        // a schema 2 index: no mark columns
+        first.exec_for_test("ALTER TABLE file DROP COLUMN mark_stars");
+        first.exec_for_test("ALTER TABLE file DROP COLUMN mark_color");
+        first.exec_for_test("UPDATE schema_version SET version = 2");
+        drop(first);
+        let s = PgStore::connect_url(&url, &schema, SslMode::Disable).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 3);
+        let page = crate::query::Page { offset: 0, limit: 10 };
+        let hits = s.search(&crate::query::Query::default(), page).unwrap().hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].mark, Mark::default());
+        let m = Mark {
+            stars: Some(2),
+            color: Some(crate::model::MarkColor::Green),
+        };
+        s.set_mark(hits[0].id, m).unwrap();
+        assert_eq!(s.search(&crate::query::Query::default(), page).unwrap().hits[0].mark, m);
     }
 
     #[test]

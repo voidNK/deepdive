@@ -16,7 +16,9 @@ use crate::config::{Backend, Config};
 use crate::query::{Facet, MapCluster, MapRequest, Page, Query, SearchPage};
 use anyhow::{Context, Result};
 
-use crate::model::{Extracted, FileId, FileKind, MediaMeta, RawTag, Root, RootId, RootStatus, Space, SpaceId, Thumb};
+use crate::model::{
+    Extracted, FileId, FileKind, Mark, MediaMeta, RawTag, Root, RootId, RootStatus, Space, SpaceId, Thumb,
+};
 
 pub use sqlite::{SCHEMA_VERSION, SqliteStore};
 pub use transfer::{Cell, ColType, CopyError, CopyOptions, CopyProgress, Row, TABLES, TableSpec, copy_store};
@@ -338,6 +340,8 @@ pub trait Store: Send + Sync {
     fn subfolders(&self, root: RootId, parent: &str) -> Result<Vec<SubFolder>>;
     fn file_detail(&self, id: FileId) -> Result<FileDetail>;
     fn update_root_count(&self, root: RootId) -> Result<()>;
+    /// Sets stars and colour of the file (both columns; `Mark::default()` clears them). Indexing never touches them.
+    fn set_mark(&self, id: FileId, mark: Mark) -> Result<()>;
 
     fn search(&self, q: &Query, page: Page) -> Result<SearchPage>;
     /// Value counts (descending) of `facet` over the files matching `q`.

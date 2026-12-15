@@ -5,7 +5,7 @@ use postgres::Row;
 use postgres::types::ToSql;
 
 use super::PgStore;
-use crate::model::{FileId, MediaMeta, RawTag, RootId, TagNs, Thumb, ThumbSource};
+use crate::model::{FileId, Mark, MediaMeta, RawTag, RootId, TagNs, Thumb, ThumbSource};
 use crate::query::sql::{PgDialect, SqlValue, compile_map_clusters, compile_where};
 use crate::query::{Facet, Hit, MapCluster, MapRequest, Page, Query, SearchPage, SortField};
 use crate::store::{
@@ -205,7 +205,7 @@ pub(super) fn search(store: &PgStore, q: &Query, page: Page) -> Result<SearchPag
     let n = ps.len();
     let sql = format!(
         "SELECT f.id, f.name, f.rel_path, f.root_id, f.kind, f.taken_at, f.make, f.model, f.lat, f.lon, \
-         EXISTS (SELECT 1 FROM thumbnail th WHERE th.file_id = f.id) FROM file f {wh} \
+         EXISTS (SELECT 1 FROM thumbnail th WHERE th.file_id = f.id), f.mark_stars, f.mark_color FROM file f {wh} \
          ORDER BY ({col} IS NULL), {col} {dir}, f.id LIMIT ${}::int8 OFFSET ${}::int8",
         n + 1,
         n + 2
@@ -227,6 +227,7 @@ pub(super) fn search(store: &PgStore, q: &Query, page: Page) -> Result<SearchPag
             lat: r.get(8),
             lon: r.get(9),
             has_thumb: r.get(10),
+            mark: Mark::from_db(r.get(11), r.get::<_, Option<String>>(12).as_deref()),
         })
         .collect();
     Ok(SearchPage {

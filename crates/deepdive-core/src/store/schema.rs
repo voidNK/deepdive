@@ -4,7 +4,7 @@
 use anyhow::{Result, bail};
 
 /// Current schema version; stored in `schema_version`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
@@ -35,6 +35,19 @@ pub const MIGRATIONS: &[Migration] = &[
         sqlite: &["DROP TABLE IF EXISTS file_fts", SQLITE_FTS],
         postgres: &[],
         rebuild_fts: true,
+    },
+    // 3: star and colour marks of the user
+    Migration {
+        to: 3,
+        sqlite: &[
+            "ALTER TABLE file ADD COLUMN mark_stars INTEGER",
+            "ALTER TABLE file ADD COLUMN mark_color TEXT",
+        ],
+        postgres: &[
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS mark_stars BIGINT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS mark_color TEXT",
+        ],
+        rebuild_fts: false,
     },
 ];
 
@@ -118,7 +131,8 @@ pub fn ddl(d: Dialect) -> Vec<String> {
              title TEXT, headline TEXT, description TEXT, creator TEXT, creator_title TEXT, copyright TEXT, \
              credit TEXT, source TEXT, category TEXT, instructions TEXT, job_id TEXT, urgency {int}, \
              iptc_created TEXT, rating {int}, sublocation TEXT, city TEXT, region TEXT, country TEXT, \
-             country_code TEXT, event TEXT, location TEXT, UNIQUE (root_id, rel_path))"
+             country_code TEXT, event TEXT, location TEXT, mark_stars {int}, mark_color TEXT, \
+             UNIQUE (root_id, rel_path))"
         ),
         format!(
             "CREATE TABLE IF NOT EXISTS file_person (id {rpk}, \

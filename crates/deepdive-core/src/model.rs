@@ -113,6 +113,60 @@ pub struct Root {
     pub file_count: u64,
 }
 
+/// Colour marker of a file (keys 6, 7, 8, 9, 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkColor {
+    Red,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+}
+
+impl MarkColor {
+    /// In the order of the keys 6, 7, 8, 9, 0.
+    pub const ALL: [MarkColor; 5] = [
+        MarkColor::Red,
+        MarkColor::Yellow,
+        MarkColor::Green,
+        MarkColor::Blue,
+        MarkColor::Purple,
+    ];
+
+    /// Text form used in the database.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MarkColor::Red => "red",
+            MarkColor::Yellow => "yellow",
+            MarkColor::Green => "green",
+            MarkColor::Blue => "blue",
+            MarkColor::Purple => "purple",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<MarkColor> {
+        MarkColor::ALL.into_iter().find(|c| c.as_str() == s)
+    }
+}
+
+/// The user's mark on a file: stars (1..=5) and a colour, independent of each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mark {
+    pub stars: Option<u8>,
+    pub color: Option<MarkColor>,
+}
+
+impl Mark {
+    /// Reads the two database columns; values that are out of range or unknown count as unset.
+    pub fn from_db(stars: Option<i64>, color: Option<&str>) -> Mark {
+        Mark {
+            stars: stars.filter(|s| (1..=5).contains(s)).map(|s| s as u8),
+            color: color.and_then(MarkColor::parse),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TagNs {
     Exif,
