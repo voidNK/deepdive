@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-rc.8 – 2026-12-15 (pre-release)
 
 - Lightbox: a double click opens a picture large; the arrow keys or a click beside the picture page through the hits,
   the mouse wheel zooms in at the mouse pointer; videos start in the default program via the play symbol.
