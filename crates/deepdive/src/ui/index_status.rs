@@ -79,22 +79,12 @@ fn last_run_text(app: &App, cat: &Catalog) -> Option<(String, bool)> {
     Some((text, errors != "0"))
 }
 
+/// Adds the indexing controls to a right-to-left row: they are added in reverse, so that they read progress or
+/// summary, cancel, "Jetzt indizieren" from left to right.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let cat = app.cat;
-    if let Some(text) = app.index.status().and_then(|s| progress_text(&cat, s)) {
-        ui.scope(|ui| {
-            ui.set_max_width(PROGRESS_WIDTH);
-            let label = ui.add(egui::Label::new(text).truncate().sense(Sense::click()));
-            if label.on_hover_text(cat.tr("index.details_hint")).clicked() {
-                {
-                    let open = app.index.details_open();
-                    app.index.set_details(!open);
-                }
-            }
-        });
-        if ui.button(cat.tr("common.cancel")).clicked() {
-            app.index.cancel();
-        }
+    if !app.is_demo() && ui.button(cat.tr("index.now")).clicked() {
+        app.index.request_all = true;
     }
     if let Some((text, failed)) = last_run_text(app, &cat) {
         let color = if failed {
@@ -117,8 +107,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     }
-    if !app.is_demo() && ui.button(cat.tr("index.now")).clicked() {
-        app.index.request_all = true;
+    if let Some(text) = app.index.status().and_then(|s| progress_text(&cat, s)) {
+        if ui.button(cat.tr("common.cancel")).clicked() {
+            app.index.cancel();
+        }
+        ui.scope(|ui| {
+            ui.set_max_width(PROGRESS_WIDTH);
+            let label = ui.add(egui::Label::new(text).truncate().sense(Sense::click()));
+            if label.on_hover_text(cat.tr("index.details_hint")).clicked() {
+                {
+                    let open = app.index.details_open();
+                    app.index.set_details(!open);
+                }
+            }
+        });
     }
 }
 

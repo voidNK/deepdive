@@ -1251,6 +1251,7 @@ fn running_settings_work_continues_across_page_switches() {
     release.send(()).unwrap();
     let shown = other.join("deepdive.sqlite").display().to_string();
     step_until(&mut h, "the picked folder", |h| {
+        // egui exposes the hint as no label; the top bar field is the first text input in the tree
         h.get_all_by_role(Role::TextInput)
             .any(|n| n.value().as_deref() == Some(shown.as_str()))
     });
@@ -1280,6 +1281,7 @@ fn settings_fit_a_narrower_window() {
     h.get_by_label("Browse …").click();
     let shown = other.join("deepdive.sqlite").display().to_string();
     step_until(&mut h, "the picked folder", |h| {
+        // egui exposes the hint as no label; the top bar field is the first text input in the tree
         h.get_all_by_role(Role::TextInput)
             .any(|n| n.value().as_deref() == Some(shown.as_str()))
     });
@@ -1327,6 +1329,7 @@ fn move_index_to_another_sqlite_file_and_keep_the_old_one() {
     let target = other.join("deepdive.sqlite");
     let shown = target.display().to_string();
     step_until(&mut h, "the picked folder", |h| {
+        // egui exposes the hint as no label; the top bar field is the first text input in the tree
         h.get_all_by_role(Role::TextInput)
             .any(|n| n.value().as_deref() == Some(shown.as_str()))
     });
@@ -3062,4 +3065,61 @@ fn failed_keychain_save_keeps_the_secret_nowhere() {
     let log = std::fs::read_to_string(data_dir.join("deepdive.log")).unwrap_or_default();
     assert!(log.contains("locked by test"), "the failure is logged: {log}");
     assert!(!log.contains("pw-SECRET"), "but never the secret");
+}
+
+#[test]
+fn index_controls_sit_beside_the_view_buttons() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness_width(tmp.path(), 1600.0);
+    ready(&mut h);
+    h.run();
+    let now = h.get_by_role_and_label(Role::Button, "Index now").rect();
+    let grid = h.get_by_label("Grid").rect();
+    assert!(
+        grid.left() - now.right() >= 0.0 && grid.left() - now.right() <= 16.0,
+        "index button ends at {}, grid starts at {}",
+        now.right(),
+        grid.left()
+    );
+    let search = h.get_all_by_role(Role::TextInput).next().unwrap().rect();
+    assert!(
+        search.right() <= now.left(),
+        "search ends at {}, index starts at {}",
+        search.right(),
+        now.left()
+    );
+}
+
+#[test]
+fn last_run_text_sits_beside_the_view_buttons() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_width(tmp.path(), 1600.0);
+    h.state_mut().set_folder_picker(Arc::new(FixedPicker::folder(&dir)));
+    ready(&mut h);
+    seed_empty(&mut h, &dir);
+    h.get_by_label("Index now").click();
+    let text = "Last run: 3 new, 0 changed, 0 deleted, 0 errors";
+    step_until(&mut h, "the last run summary", |h| h.query_by_label(text).is_some());
+    h.run();
+    let now = h.get_by_role_and_label(Role::Button, "Index now").rect();
+    let grid = h.get_by_label("Grid").rect();
+    let summary = h.get_by_label(text).rect();
+    assert!(
+        summary.right() <= now.left(),
+        "summary keeps its place before the button"
+    );
+    assert!(
+        (0.0..=16.0).contains(&(grid.left() - now.right())),
+        "index button ends at {}, grid starts at {}",
+        now.right(),
+        grid.left()
+    );
+    let search = h.get_all_by_role(Role::TextInput).next().unwrap().rect();
+    assert!(
+        search.right() <= summary.left(),
+        "search ends at {}, summary at {}",
+        search.right(),
+        summary.left()
+    );
 }

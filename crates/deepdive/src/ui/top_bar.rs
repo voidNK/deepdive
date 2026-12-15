@@ -42,8 +42,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.selectable_value(&mut app.view, View::List, app.cat.tr("view.list"));
             ui.selectable_value(&mut app.view, View::Grid, app.cat.tr("view.grid"));
             ui.add_space(8.0);
-            // the indexing controls keep their own left-to-right order
-            ui.horizontal(|ui| index_status::show(app, ui));
+            index_status::show(app, ui);
             ui.add_space(8.0);
             ui.add(
                 egui::TextEdit::singleline(&mut app.lib.form.text)
