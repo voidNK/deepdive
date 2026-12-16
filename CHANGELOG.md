@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-rc.9 – 2026-12-16 (pre-release)
 
 - Top bar: the info button is gone (the information stays reachable under Settings → Info and via the version
   label); the index buttons sit right-aligned, and the search field takes the free width.
