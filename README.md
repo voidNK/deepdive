@@ -8,8 +8,10 @@ between the two.
 ## Features
 
 - Search by camera, lens, exposure, date, GPS area and any EXIF, IPTC or XMP field; free text over file names,
-  descriptions and keywords; saved searches.
-- Photos (JPEG, PNG, GIF, WebP, TIFF, HEIC, many RAW formats) and videos (with ffprobe).
+  descriptions and keywords; a search form with tabs for content, location, rights, technical and file data;
+  saved searches.
+- Photos (JPEG, PNG, GIF, WebP, TIFF, HEIC, many RAW formats) and videos (with ffprobe); RAW files can be hidden
+  with one click.
 - Result grid with thumbnails or a list; details column with every metadata field of a file.
 - Lightbox: a double click shows a picture large; the arrow keys or a click beside it page through the hits, the
   mouse wheel zooms in, F fits it. Videos open in the default player. Mark pictures: Space gives stars, 1 to 5 give
@@ -104,7 +106,8 @@ and a non-empty target is only replaced when you say so.
 
 deepdive makes a small JPEG preview (longest edge 320 px) of each photo and video. Previews of JPEG, PNG, GIF, WebP
 and TIFF files are made without help. For videos and HEIC photos, put `ffmpeg` next to `ffprobe` (or set its path in
-the settings); without it these files get a placeholder.
+the settings); without it these files get a placeholder. RAW videos (braw, r3d, crm, ari) are indexed with name, size
+and date and always get the placeholder: ffmpeg cannot read them.
 
 ## Usage
 
@@ -115,8 +118,9 @@ the settings); without it these files get a placeholder.
    part of several spaces is indexed once. Use "Index now" to scan again; the settings can also index at start and
    at an interval. While a run is going, the top bar shows its progress; click it for details.
 3. **Search.** Type in the top bar to search names, descriptions and keywords. The filters in the left column
-   narrow the results by type, camera, date, GPS and more; "+ more filters …" adds lens, exposure, tags, the star and
-   colour marks you gave, etc.
+   narrow the results by type (RAW files can be hidden), camera, date, GPS and more; "+ more filters …" opens the full
+   form: its tabs hold every IPTC field, lens, exposure, file and tag conditions, the star and colour marks you gave,
+   etc., and show how many filters each one sets.
    "Save as …" keeps a search for later. The results come as a grid or a list; select a file to see all its metadata
    (including every raw field) on the right, open it, show it in the file manager, or search for similar files.
 4. **Settings.** Language, appearance, indexing options, the paths of `ffprobe` and `ffmpeg`, the storage

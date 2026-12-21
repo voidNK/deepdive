@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- RAW files: "Hide RAW files" in the left column (under Photos / Videos, and in the search form) leaves the RAW
+  photos (dng, cr2, cr3, nef, arw, sr2, srf, orf, rw2, raf, srw, pef) and RAW videos out of the results. The RAW
+  video formats braw, r3d, crm and ari are now indexed (added once to existing settings) with name, size and date,
+  without a preview picture. Saved searches remember the check box; older ones load unchanged.
+- IPTC: 13 more fields are read (description writer, usage terms, copyright owner, creator contact, genre, scene and
+  subject codes, organisations, location shown, location created, digital source type, model and property
+  release); the details show them, and the free-text search covers them. The search form can filter by every IPTC
+  field deepdive knows, plus urgency (at most n) and the IPTC creation date. An existing index is updated once when
+  it is opened (schema 4); older deepdive versions then refuse it, which matters for a PostgreSQL index shared by
+  several machines. The next index run reads the metadata of every file once more.
+- Search form: over the full width with tabs (General, Content, Location, Creator & rights, Technical, File, Tags);
+  each tab shows how many of its filters are set, and turns red when one of its fields is invalid. General repeats
+  the most common fields of the other tabs (the same values). The fields flow into one to three columns depending
+  on the width; long texts take the full width, description, usage terms and instructions have three lines. The
+  chosen tab stays while the form is closed.
+
 ## 0.1.0-rc.9 – 2026-12-16 (pre-release)
 
 - Top bar: the info button is gone (the information stays reachable under Settings → Info and via the version
