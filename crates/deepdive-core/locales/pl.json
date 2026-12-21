@@ -546,5 +546,6 @@
   "edit.progress": "{done} z {total}",
   "edit.stopping": "Zatrzymanie po bieżącym pliku …",
   "edit.summary": "zmienione: {changed}, pominięte: {skipped}, błędy: {failed}",
-  "edit.batch_not_reread": "Z tego zapisano {count}, ale nie udało się ich ponownie odczytać. Indeks zostanie zaktualizowany przy następnym indeksowaniu."
+  "edit.batch_not_reread": "Z tego zapisano {count}, ale nie udało się ich ponownie odczytać. Indeks zostanie zaktualizowany przy następnym indeksowaniu.",
+  "edit.selecting": "Zaznaczanie wszystkich wyników …"
 }

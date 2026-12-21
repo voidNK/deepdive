@@ -279,6 +279,15 @@ pub struct Hit {
     pub mark: Mark,
 }
 
+/// Just enough of a hit to edit its file: every hit of a search at once (select all), in the order of the search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HitRef {
+    pub id: FileId,
+    pub root_id: RootId,
+    pub rel_path: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchPage {
     pub total: u64,

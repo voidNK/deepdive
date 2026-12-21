@@ -546,5 +546,6 @@
   "edit.progress": "{done} van {total}",
   "edit.stopping": "Stopt na het huidige bestand …",
   "edit.summary": "{changed} gewijzigd, {skipped} overgeslagen, {failed} mislukt",
-  "edit.batch_not_reread": "Daarvan zijn er {count} opgeslagen, maar konden niet opnieuw worden gelezen. De index wordt bij de volgende indexering bijgewerkt."
+  "edit.batch_not_reread": "Daarvan zijn er {count} opgeslagen, maar konden niet opnieuw worden gelezen. De index wordt bij de volgende indexering bijgewerkt.",
+  "edit.selecting": "Alle resultaten worden geselecteerd …"
 }

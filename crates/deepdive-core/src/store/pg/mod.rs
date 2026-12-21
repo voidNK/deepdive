@@ -30,7 +30,7 @@ use crate::extract::{EXTRACTOR_VERSION, IO_ERROR_PREFIX, VANISHED_ERROR};
 use crate::model::{Extracted, FileId, Mark, Root, RootId, RootStatus, Space, SpaceFolder, SpaceId, Thumb};
 use crate::paths::normalize_root;
 use crate::query::sql::fold_search;
-use crate::query::{Facet, MapCluster, MapRequest, Page, Query, SearchPage};
+use crate::query::{Facet, HitRef, MapCluster, MapRequest, Page, Query, SearchPage};
 
 /// Connections in the pool.
 const POOL_SIZE: u32 = 8;
@@ -898,6 +898,10 @@ impl Store for PgStore {
 
     fn search(&self, q: &Query, page: Page) -> Result<SearchPage> {
         read::search(self, q, page)
+    }
+
+    fn hit_refs(&self, q: &Query) -> Result<Vec<HitRef>> {
+        read::hit_refs(self, q)
     }
 
     fn facet(&self, q: &Query, facet: Facet, limit: usize) -> Result<Vec<(String, u64)>> {

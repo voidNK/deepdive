@@ -546,5 +546,6 @@
   "edit.progress": "{done} sur {total}",
   "edit.stopping": "Arrêt après le fichier en cours …",
   "edit.summary": "{changed} modifiés, {skipped} ignorés, {failed} en erreur",
-  "edit.batch_not_reread": "{count} d’entre eux ont été enregistrés, mais n’ont pas pu être relus. L’index sera mis à jour lors de la prochaine indexation."
+  "edit.batch_not_reread": "{count} d’entre eux ont été enregistrés, mais n’ont pas pu être relus. L’index sera mis à jour lors de la prochaine indexation.",
+  "edit.selecting": "Sélection de tous les résultats …"
 }

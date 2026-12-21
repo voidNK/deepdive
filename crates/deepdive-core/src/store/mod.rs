@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::config::{Backend, Config};
-use crate::query::{Facet, MapCluster, MapRequest, Page, Query, SearchPage};
+use crate::query::{Facet, HitRef, MapCluster, MapRequest, Page, Query, SearchPage};
 use anyhow::{Context, Result};
 
 use crate::model::{
@@ -362,6 +362,8 @@ pub trait Store: Send + Sync {
     fn set_mark(&self, id: FileId, mark: Mark) -> Result<()>;
 
     fn search(&self, q: &Query, page: Page) -> Result<SearchPage>;
+    /// Every hit of `q` (no paging), in the order of `search`: id, root, path and name (select all).
+    fn hit_refs(&self, q: &Query) -> Result<Vec<HitRef>>;
     /// Value counts (descending) of `facet` over the files matching `q`.
     fn facet(&self, q: &Query, facet: Facet, limit: usize) -> Result<Vec<(String, u64)>>;
     /// Files of the search with GPS inside `area`, grouped into grid cells (at most `MAP_CLUSTER_LIMIT`, biggest first).

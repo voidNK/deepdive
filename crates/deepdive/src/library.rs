@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use deepdive_core::i18n::Catalog;
 use deepdive_core::model::{FileId, Mark, MarkColor, Root, RootId, Space, SpaceFolder, SpaceId};
-use deepdive_core::query::{Facet, FolderScope, GpsFilter, MapRequest, Page, Query, SortField};
+use deepdive_core::query::{Facet, FolderScope, GpsFilter, HitRef, MapRequest, Page, Query, SortField};
 use deepdive_core::store::{FileDetail, FolderAdded, IndexStats, SubFolder};
 
 use crate::engine::{self, Engine, Reply, Request};
@@ -64,6 +64,15 @@ pub struct Status {
     pub text: String,
     pub error: bool,
     at: Instant,
+}
+
+/// Why the list of all hits is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selecting {
+    /// Ctrl+A: all of them are picked.
+    All,
+    /// A new search: the picked files that are still hits stay.
+    Keep,
 }
 
 /// How a hit was clicked (see [`Library::click`]).
@@ -123,6 +132,10 @@ pub struct Library {
     selection: BTreeSet<FileId>,
     /// Where a Shift click starts its range: the file of the last plain or Ctrl click.
     anchor: Option<FileId>,
+    /// Every hit of the search of a generation (asked for by Ctrl+A or to keep a selection across a new search).
+    all_hits: Option<(u64, Vec<HitRef>)>,
+    /// The list of all hits of this generation is asked for, and why.
+    selecting: Option<(u64, Selecting)>,
     /// Index of a hit the results view has to bring into view (set when the selection moved by key).
     pub scroll_to: Option<usize>,
     /// Rows (grid) or hits (list) the results view drew last frame.
@@ -250,6 +263,7 @@ fn writes(r: &Request) -> bool {
             | Request::SpaceCounts { .. }
             | Request::Detail { .. }
             | Request::MapClusters { .. }
+            | Request::HitRefs { .. }
             | Request::Spaces
             | Request::Roots
             | Request::SavedSearches
@@ -301,6 +315,8 @@ impl Library {
             selected: None,
             selection: BTreeSet::new(),
             anchor: None,
+            all_hits: None,
+            selecting: None,
             scroll_to: None,
             visible_rows: 0..0,
             spaces_known: false,
@@ -382,6 +398,8 @@ impl Library {
         self.selected = None;
         self.selection.clear();
         self.anchor = None;
+        self.all_hits = None;
+        self.selecting = None;
         self.detail = None;
         self.detail_error = None;
         self.detail_for = None;
@@ -715,6 +733,7 @@ impl Library {
     /// A click on hit `id`: a plain click selects only it, a Ctrl click adds or removes it, a Shift click selects
     /// the hits from the anchor (the last plain or Ctrl click) to it (with Ctrl as well: adds them).
     pub fn click(&mut self, id: FileId, how: Click) {
+        self.forget_select_all();
         match how {
             Click::Plain => {
                 self.selection = BTreeSet::from([id]);
@@ -754,16 +773,151 @@ impl Library {
         }
     }
 
-    /// Ctrl+A: every loaded hit.
+    /// Ctrl+A: every hit of the search, the ones not loaded yet included. The loaded ones are picked at once; when
+    /// there are more, the list of all hits is asked for (the selection is "pending" until it arrives).
     pub fn select_all(&mut self) {
         self.selection = self.results.hits.iter().map(|h| h.id).collect();
         if self.selected.is_none() {
             self.selected = self.results.hits.first().map(|h| h.id);
         }
+        if let Some(all) = self.current_refs() {
+            self.selection = all.iter().map(|h| h.id).collect();
+            self.selecting = None;
+        } else if !self.all_loaded() {
+            self.ask_refs(Selecting::All);
+        }
+    }
+
+    /// Every hit of the search is loaded (the hits answer the newest search and none are missing).
+    fn all_loaded(&self) -> bool {
+        self.results.answered
+            && !self.results.loading
+            && self.results.gen_no == self.gen_no
+            && self.results.hits.len() as u64 >= self.results.total
+    }
+
+    /// The list of all hits, when it answers the newest search.
+    fn current_refs(&self) -> Option<&[HitRef]> {
+        self.all_hits
+            .as_ref()
+            .filter(|(g, _)| *g == self.gen_no)
+            .map(|(_, refs)| refs.as_slice())
+    }
+
+    /// Asks for every hit of the newest search (one request per generation).
+    fn ask_refs(&mut self, why: Selecting) {
+        let Some(query) = self.applied.clone() else { return };
+        let asked = self.selecting.is_some_and(|(g, _)| g == self.gen_no);
+        // select all wins over keeping the picked ones
+        let why = match self.selecting {
+            Some((_, Selecting::All)) if asked => Selecting::All,
+            _ => why,
+        };
+        self.selecting = Some((self.gen_no, why));
+        if !asked {
+            self.outbox.push(Request::HitRefs {
+                r#gen: self.gen_no,
+                query,
+            });
+        }
+    }
+
+    /// The list of all hits is still asked for (Ctrl+A, or a selection kept across a new search): "Edit N files"
+    /// waits for it.
+    pub fn selection_pending(&self) -> bool {
+        self.selecting.is_some()
+    }
+
+    /// The answer with every hit of the search of generation `r#gen`.
+    fn refs_arrived(&mut self, r#gen: u64, result: Result<Vec<HitRef>, String>, cat: &Catalog, now: Instant) {
+        if r#gen != self.gen_no {
+            return; // an older search: a newer request is on its way (or follows its first page)
+        }
+        let why = self.selecting.filter(|(g, _)| *g == r#gen).map(|(_, w)| w);
+        self.selecting = None;
+        match result {
+            Ok(refs) => {
+                match why {
+                    Some(Selecting::All) => self.selection = refs.iter().map(|h| h.id).collect(),
+                    Some(Selecting::Keep) => {
+                        let present: HashSet<FileId> = refs.iter().map(|h| h.id).collect();
+                        self.keep_only(&present);
+                    }
+                    None => {}
+                }
+                self.all_hits = Some((r#gen, refs));
+            }
+            Err(e) => {
+                if why == Some(Selecting::Keep) {
+                    // at least nothing that is no hit any more stays picked
+                    let present: HashSet<FileId> = self.results.hits.iter().map(|h| h.id).collect();
+                    self.keep_only(&present);
+                }
+                self.say(cat.trf("status.failed", &[("error", &e)]), true, now);
+            }
+        }
+    }
+
+    /// Drops the picked files that are not among `present` (and the anchor with them).
+    fn keep_only(&mut self, present: &HashSet<FileId>) {
+        self.selection.retain(|id| present.contains(id));
+        if self.anchor.is_some_and(|id| !present.contains(&id)) {
+            self.anchor = None;
+        }
+    }
+
+    /// A new result set arrived (its first page): the picked files stay as far as they are still hits.
+    fn keep_selection(&mut self) {
+        if self.selection.len() < 2 && self.selecting.is_none() {
+            return;
+        }
+        if self.all_loaded() {
+            let present: HashSet<FileId> = self.results.hits.iter().map(|h| h.id).collect();
+            self.keep_only(&present);
+            self.selecting = None;
+        } else if let Some(all) = self.current_refs() {
+            let present: HashSet<FileId> = all.iter().map(|h| h.id).collect();
+            self.keep_only(&present);
+            self.selecting = None;
+        } else {
+            self.ask_refs(Selecting::Keep);
+        }
+    }
+
+    /// The selected files with what an edit needs (root, path, name), in the order of the hits; files not loaded
+    /// come from the list of all hits.
+    pub fn selected_refs(&self) -> Vec<HitRef> {
+        let loaded = self.results.hits.iter().map(|h| HitRef {
+            id: h.id,
+            root_id: h.root_id,
+            rel_path: h.rel_path.clone(),
+            name: h.name.clone(),
+        });
+        let picked: HashSet<FileId> = self.selected_ids().into_iter().collect();
+        let mut seen = HashSet::new();
+        let mut refs: Vec<HitRef> = loaded.filter(|h| picked.contains(&h.id) && seen.insert(h.id)).collect();
+        if refs.len() < picked.len()
+            && let Some((_, all)) = &self.all_hits
+        {
+            refs.extend(
+                all.iter()
+                    .filter(|h| picked.contains(&h.id) && seen.insert(h.id))
+                    .cloned(),
+            );
+        }
+        refs
+    }
+
+    /// A click or key picked files after Ctrl+A: its answer must not replace them.
+    fn forget_select_all(&mut self) {
+        if self.selecting.is_some_and(|(_, why)| why == Selecting::All) {
+            self.selecting = None;
+        }
     }
 
     /// Esc: back to the current file alone. Returns whether there was a selection of several to clear.
     pub fn clear_selection(&mut self) -> bool {
+        self.forget_select_all();
         let several = self.selection.len() >= 2;
         self.selection.clear();
         several
@@ -771,6 +925,7 @@ impl Library {
 
     /// Selects `id` alone (moved by key, clicked on the map).
     pub fn select_one(&mut self, id: FileId) {
+        self.forget_select_all();
         self.selection.clear();
         self.selected = Some(id);
         self.anchor = Some(id);
@@ -799,14 +954,28 @@ impl Library {
         }
     }
 
+    /// The loaded hits come first (they are the start of the search); picked files not loaded yet follow in the order
+    /// of the list of all hits (or by id while it is not there).
     fn in_hit_order(&self, set: &BTreeSet<FileId>) -> Vec<FileId> {
-        // a new result set keeps only the picked files among its hits (see `handle`), so all of them are loaded
-        self.results
+        let mut ids: Vec<FileId> = self
+            .results
             .hits
             .iter()
             .map(|h| h.id)
             .filter(|id| set.contains(id))
-            .collect()
+            .collect();
+        if ids.len() < set.len() {
+            let mut seen: HashSet<FileId> = ids.iter().copied().collect();
+            if let Some((_, all)) = &self.all_hits {
+                ids.extend(
+                    all.iter()
+                        .map(|h| h.id)
+                        .filter(|id| set.contains(id) && seen.insert(*id)),
+                );
+            }
+            ids.extend(set.iter().copied().filter(|id| seen.insert(*id)));
+        }
+        ids
     }
 
     /// Opens a file in the system's program; the app takes `open_request` and opens the file.
@@ -956,12 +1125,7 @@ impl Library {
                         self.lightbox = None;
                     }
                     if first_page {
-                        // a new result set keeps only the picked files on its first page
-                        let present: HashSet<FileId> = self.results.hits.iter().map(|h| h.id).collect();
-                        self.selection.retain(|id| present.contains(id));
-                        if self.anchor.is_some_and(|id| !present.contains(&id)) {
-                            self.anchor = None;
-                        }
+                        self.keep_selection();
                     }
                 }
             }
@@ -972,6 +1136,7 @@ impl Library {
                 }
             }
             Reply::MapClusters { r#gen, result } => self.map.apply(r#gen, result),
+            Reply::HitRefs { r#gen, result } => self.refs_arrived(r#gen, result, cat, now),
             Reply::SpaceCounts {
                 r#gen,
                 counts,
@@ -1687,30 +1852,157 @@ mod tests {
         assert_eq!(lib.selected_ids(), [4]);
     }
 
+    /// A first page of generation `r#gen` with the hits `ids` of a search with `total` hits.
+    fn first_page(r#gen: u64, ids: std::ops::Range<FileId>, total: u64) -> Reply {
+        let mut hits = lib_with_hits(ids.end as u64).results.hits;
+        hits.retain(|h| ids.contains(&h.id));
+        Reply::Search {
+            r#gen,
+            page: Page { offset: 0, limit: 200 },
+            result: Ok(deepdive_core::query::SearchPage { total, hits }),
+        }
+    }
+
+    fn refs(ids: impl Iterator<Item = FileId>) -> Vec<HitRef> {
+        ids.map(|id| HitRef {
+            id,
+            root_id: 1,
+            rel_path: format!("f{id}"),
+            name: format!("f{id}"),
+        })
+        .collect()
+    }
+
+    /// A library whose newest search (generation `r#gen`) is answered by `reply`.
+    fn searched(r#gen: u64, reply: Reply) -> Library {
+        let mut lib = lib_with_hits(0);
+        lib.applied = Some(Query::default());
+        lib.gen_no = r#gen;
+        lib.results.begin(r#gen);
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        lib.handle(reply, &cat, Instant::now());
+        lib
+    }
+
+    fn hit_refs_asked(lib: &Library) -> Vec<u64> {
+        lib.outbox
+            .iter()
+            .filter_map(|r| match r {
+                Request::HitRefs { r#gen, .. } => Some(*r#gen),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn a_new_result_set_keeps_only_the_picked_files_among_its_hits() {
-        let mut lib = lib_with_hits(0);
         let cat = Catalog::load(deepdive_core::i18n::Lang::En);
-        let page = |r#gen, ids: &[FileId]| {
-            let mut with = lib_with_hits(6).results.hits;
-            with.retain(|h| ids.contains(&h.id));
-            Reply::Search {
-                r#gen,
-                page: Page { offset: 0, limit: 200 },
-                result: Ok(deepdive_core::query::SearchPage {
-                    total: with.len() as u64,
-                    hits: with,
-                }),
-            }
-        };
-        lib.results.begin(1);
-        lib.handle(page(1, &[0, 1, 2, 3]), &cat, Instant::now());
+        let mut lib = searched(1, first_page(1, 0..4, 4));
         lib.select_all();
         assert_eq!(lib.selection_len(), 4);
+        assert!(hit_refs_asked(&lib).is_empty(), "all hits are loaded: nothing to ask");
+        lib.gen_no = 2;
         lib.results.begin(2);
-        lib.handle(page(2, &[1, 3, 5]), &cat, Instant::now());
+        let mut page = first_page(2, 1..6, 5);
+        if let Reply::Search { result: Ok(p), .. } = &mut page {
+            p.hits.retain(|h| h.id != 2 && h.id != 4);
+            p.total = 3;
+        }
+        lib.handle(page, &cat, Instant::now());
         assert_eq!(lib.selected_ids(), [1, 3]);
-        assert_eq!(lib.selection_len(), 2);
+        assert!(!lib.selection_pending());
+    }
+
+    #[test]
+    fn select_all_picks_every_hit_of_the_search_not_only_the_loaded_ones() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = searched(5, first_page(5, 0..200, 450));
+        lib.select_all();
+        assert_eq!(lib.selection_len(), 200, "the loaded ones at once");
+        assert!(lib.selection_pending());
+        assert_eq!(hit_refs_asked(&lib), [5]);
+        lib.select_all();
+        assert_eq!(hit_refs_asked(&lib), [5], "asked once");
+        lib.handle(
+            Reply::HitRefs {
+                r#gen: 4,
+                result: Ok(refs(0..10)),
+            },
+            &cat,
+            Instant::now(),
+        );
+        assert!(lib.selection_pending(), "an older search's answer is dropped");
+        lib.handle(
+            Reply::HitRefs {
+                r#gen: 5,
+                result: Ok(refs(0..450)),
+            },
+            &cat,
+            Instant::now(),
+        );
+        assert!(!lib.selection_pending());
+        assert_eq!(lib.selection_len(), 450);
+        let picked = lib.selected_refs();
+        assert_eq!(picked.len(), 450);
+        assert_eq!(
+            picked.iter().map(|h| h.id).collect::<Vec<_>>(),
+            (0..450).collect::<Vec<_>>()
+        );
+        assert_eq!(picked[449].rel_path, "f449", "files not loaded come from the list");
+        lib.select_all();
+        assert_eq!(hit_refs_asked(&lib), [5], "the list is known now");
+        assert_eq!(lib.selection_len(), 450);
+    }
+
+    #[test]
+    fn a_click_after_select_all_is_not_overwritten_by_the_answer() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = searched(5, first_page(5, 0..200, 450));
+        lib.select_all();
+        lib.click(7, Click::Plain);
+        assert!(!lib.selection_pending());
+        lib.handle(
+            Reply::HitRefs {
+                r#gen: 5,
+                result: Ok(refs(0..450)),
+            },
+            &cat,
+            Instant::now(),
+        );
+        assert_eq!(lib.selected_ids(), [7]);
+    }
+
+    #[test]
+    fn a_new_search_keeps_the_picked_files_beyond_its_first_page() {
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let mut lib = searched(5, first_page(5, 0..200, 450));
+        lib.select_all();
+        lib.handle(
+            Reply::HitRefs {
+                r#gen: 5,
+                result: Ok(refs(0..450)),
+            },
+            &cat,
+            Instant::now(),
+        );
+        // the same search again (after an edit): 449 hits, file 300 is gone
+        lib.outbox.clear();
+        lib.gen_no = 6;
+        lib.results.begin(6);
+        lib.handle(first_page(6, 0..200, 449), &cat, Instant::now());
+        assert!(lib.selection_pending(), "waits for the list of all hits");
+        assert_eq!(hit_refs_asked(&lib), [6]);
+        lib.handle(
+            Reply::HitRefs {
+                r#gen: 6,
+                result: Ok(refs((0..450).filter(|id| *id != 300))),
+            },
+            &cat,
+            Instant::now(),
+        );
+        assert!(!lib.selection_pending());
+        assert_eq!(lib.selection_len(), 449);
+        assert!(lib.selected_ids().contains(&449) && !lib.selected_ids().contains(&300));
     }
 
     #[test]

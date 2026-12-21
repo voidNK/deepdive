@@ -546,5 +546,6 @@
   "edit.progress": "{done} / {total}",
   "edit.stopping": "将在当前文件后中止 …",
   "edit.summary": "{changed} 个已更改，{skipped} 个已略过，{failed} 个出错",
-  "edit.batch_not_reread": "其中 {count} 个已保存，但无法再次读取。下次建立索引时将更新索引。"
+  "edit.batch_not_reread": "其中 {count} 个已保存，但无法再次读取。下次建立索引时将更新索引。",
+  "edit.selecting": "正在选择所有结果 …"
 }

@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use deepdive_core::model::{Extracted, FileId, Mark, Root, RootId, Space, SpaceId};
-use deepdive_core::query::{Facet, FolderScope, MapCluster, MapRequest, Page, Query, SearchPage};
+use deepdive_core::query::{Facet, FolderScope, HitRef, MapCluster, MapRequest, Page, Query, SearchPage};
 use deepdive_core::store::{FileDetail, FolderAdded, IndexStats, Store, SubFolder};
 
 pub enum Request {
@@ -48,6 +48,12 @@ pub enum Request {
         r#gen: u64,
         query: Query,
         area: MapRequest,
+    },
+    /// Every hit of `query` (no paging), in the order of the search: select all and keeping a selection across a new
+    /// result set. `gen` is that of the search.
+    HitRefs {
+        r#gen: u64,
+        query: Query,
     },
     Spaces,
     Roots,
@@ -140,6 +146,10 @@ pub enum Reply {
         r#gen: u64,
         result: Result<Vec<MapCluster>, String>,
     },
+    HitRefs {
+        r#gen: u64,
+        result: Result<Vec<HitRef>, String>,
+    },
     Spaces(Result<Vec<Space>, String>),
     Roots(Result<Vec<Root>, String>),
     SavedSearches(Result<Vec<(i64, String, Query)>, String>),
@@ -174,6 +184,7 @@ pub(crate) fn coalesce(queue: Vec<Request>) -> Vec<Request> {
     let mut best_counts: Option<(usize, u64)> = None;
     let mut best_stats: Option<(usize, u64)> = None;
     let mut best_map: Option<(usize, u64)> = None;
+    let mut best_refs: Option<(usize, u64)> = None;
     let mut best_first_page: Option<(usize, u64)> = None;
     for (i, r) in queue.iter().enumerate() {
         match r {
@@ -184,6 +195,9 @@ pub(crate) fn coalesce(queue: Vec<Request>) -> Vec<Request> {
             },
             Request::MapClusters { r#gen, .. } if best_map.is_none_or(|(_, g)| *r#gen >= g) => {
                 best_map = Some((i, *r#gen))
+            }
+            Request::HitRefs { r#gen, .. } if best_refs.is_none_or(|(_, g)| *r#gen >= g) => {
+                best_refs = Some((i, *r#gen))
             }
             Request::SpaceCounts { r#gen } if best_counts.is_none_or(|(_, g)| *r#gen >= g) => {
                 best_counts = Some((i, *r#gen))
@@ -205,6 +219,7 @@ pub(crate) fn coalesce(queue: Vec<Request>) -> Vec<Request> {
             Request::SpaceCounts { .. } => best_counts.is_some_and(|(bi, _)| bi == *i),
             Request::Stats { .. } => best_stats.is_some_and(|(bi, _)| bi == *i),
             Request::MapClusters { .. } => best_map.is_some_and(|(bi, _)| bi == *i),
+            Request::HitRefs { .. } => best_refs.is_some_and(|(bi, _)| bi == *i),
             Request::Search { r#gen, page, .. } if page.offset == 0 => best_first_page.is_some_and(|(bi, _)| bi == *i),
             Request::Search { r#gen, .. } => newest_first_page.is_none_or(|newest| *r#gen >= newest),
             _ => true,
@@ -255,6 +270,7 @@ impl Engine {
             | Request::Subfolders { .. }
             | Request::SpaceCounts { .. }
             | Request::Detail { .. }
+            | Request::HitRefs { .. }
             | Request::MapClusters { .. } => &self.query_tx,
             _ => &self.admin_tx,
         };
@@ -328,7 +344,7 @@ pub(crate) fn priority(r: &Request) -> u8 {
     match r {
         Request::Search { .. } => 0,
         Request::Detail { .. } => 1,
-        Request::Facet { .. } | Request::MapClusters { .. } => 2,
+        Request::Facet { .. } | Request::MapClusters { .. } | Request::HitRefs { .. } => 2,
         Request::SpaceCounts { .. } | Request::Subfolders { .. } => 3,
         Request::Stats { .. } => 4,
         _ => 0,
@@ -355,7 +371,9 @@ fn serve_queries(rx: &Receiver<Request>, mut run: impl FnMut(Request)) {
         pending = queue
             .into_iter()
             .filter(|r| match r {
-                Request::Search { r#gen, .. } | Request::Facet { r#gen, .. } => *r#gen >= latest_gen,
+                Request::Search { r#gen, .. } | Request::Facet { r#gen, .. } | Request::HitRefs { r#gen, .. } => {
+                    *r#gen >= latest_gen
+                }
                 _ => true,
             })
             .collect();
@@ -435,6 +453,10 @@ fn answer(store: &dyn Store, request: Request, out: &Out) {
         Request::Detail { id } => out.send(Reply::Detail {
             id,
             result: store.file_detail(id).map_err(err),
+        }),
+        Request::HitRefs { r#gen, query } => out.send(Reply::HitRefs {
+            r#gen,
+            result: store.hit_refs(&query).map_err(err),
         }),
         Request::MapClusters { r#gen, query, area } => out.send(Reply::MapClusters {
             r#gen,
@@ -575,6 +597,7 @@ fn admin(store: &dyn Store, request: Request, out: &Out) {
         | Request::Subfolders { .. }
         | Request::SpaceCounts { .. }
         | Request::Detail { .. }
+        | Request::HitRefs { .. }
         | Request::MapClusters { .. } => {
             log::error!("the admin thread got a query request");
         }
@@ -747,6 +770,38 @@ mod tests {
             })
             .collect();
         assert_eq!(kept, ["S1@0", "M3"]);
+    }
+
+    #[test]
+    fn only_the_newest_list_of_all_hits_is_asked_and_it_follows_the_hits() {
+        let refs = |r#gen| Request::HitRefs {
+            r#gen,
+            query: Query::default(),
+        };
+        let kept: Vec<u64> = coalesce(vec![refs(1), search(2, 0), refs(2)])
+            .iter()
+            .filter_map(|r| match r {
+                Request::HitRefs { r#gen, .. } => Some(*r#gen),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept, [2]);
+        assert!(priority(&refs(1)) > priority(&search(1, 0)));
+    }
+
+    #[test]
+    fn engine_hit_refs_roundtrip() {
+        let (store, _, _dirs) = store_with(&[("A", 3)]);
+        let (engine, _) = engine(store);
+        engine.send(Request::HitRefs {
+            r#gen: 4,
+            query: Query::default(),
+        });
+        let refs = wait(&engine, |r| match r {
+            Reply::HitRefs { r#gen: 4, result } => Some(result.unwrap()),
+            _ => None,
+        });
+        assert_eq!(refs.len(), 3);
     }
 
     #[test]

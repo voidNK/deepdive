@@ -1049,6 +1049,9 @@ mod tests {
         fn search(&self, q: &Query, page: Page) -> anyhow::Result<SearchPage> {
             self.inner.search(q, page)
         }
+        fn hit_refs(&self, q: &Query) -> anyhow::Result<Vec<crate::query::HitRef>> {
+            self.inner.hit_refs(q)
+        }
         fn facet(&self, q: &Query, facet: Facet, limit: usize) -> anyhow::Result<Vec<(String, u64)>> {
             self.inner.facet(q, facet, limit)
         }

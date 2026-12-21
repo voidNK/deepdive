@@ -7,7 +7,7 @@ use postgres::types::ToSql;
 use super::PgStore;
 use crate::model::{FileId, Mark, MediaMeta, RawTag, RootId, TagNs, Thumb, ThumbSource};
 use crate::query::sql::{PgDialect, SqlValue, compile_map_clusters, compile_where};
-use crate::query::{Facet, Hit, MapCluster, MapRequest, Page, Query, SearchPage, SortField};
+use crate::query::{Facet, Hit, HitRef, MapCluster, MapRequest, Page, Query, SearchPage, SortField};
 use crate::store::{
     FileDetail, IndexStats, META_COLS, META_PENDING, PendingThumb, THUMB_PENDING, file_stats_sql, kind_from,
 };
@@ -199,14 +199,9 @@ pub(super) fn file_detail(store: &PgStore, id: FileId) -> Result<FileDetail> {
     })
 }
 
-pub(super) fn search(store: &PgStore, q: &Query, page: Page) -> Result<SearchPage> {
-    let (wh, params) = compile_where(q, &PgDialect);
-    let mut c = store.conn()?;
-    let mut ps = to_params(&params);
-    let total: i64 = c
-        .query_one(&format!("SELECT COUNT(*) FROM file f {wh}"), &refs(&ps))?
-        .get(0);
-    // Text columns sort bytewise (COLLATE "C"), like SQLite's BINARY collation.
+/// The ORDER BY of a search (and of `hit_refs`, which lists the same hits in the same order). Text columns sort
+/// bytewise (COLLATE "C"), like SQLite's BINARY collation.
+fn pg_order(q: &Query) -> String {
     let col = match q.sort {
         SortField::TakenAt => "f.taken_at COLLATE \"C\"",
         SortField::Name => "lower(f.name) COLLATE \"C\"",
@@ -215,11 +210,41 @@ pub(super) fn search(store: &PgStore, q: &Query, page: Page) -> Result<SearchPag
         SortField::IndexedAt => "f.indexed_at",
     };
     let dir = if q.sort_desc { "DESC" } else { "ASC" };
+    format!("ORDER BY ({col} IS NULL), {col} {dir}, f.id")
+}
+
+pub(super) fn hit_refs(store: &PgStore, q: &Query) -> Result<Vec<HitRef>> {
+    let (wh, params) = compile_where(q, &PgDialect);
+    let mut c = store.conn()?;
+    let ps = to_params(&params);
+    let sql = format!(
+        "SELECT f.id, f.root_id, f.rel_path, f.name FROM file f {wh} {}",
+        pg_order(q)
+    );
+    Ok(c.query(&sql, &refs(&ps))?
+        .iter()
+        .map(|r| HitRef {
+            id: r.get(0),
+            root_id: r.get(1),
+            rel_path: r.get(2),
+            name: r.get(3),
+        })
+        .collect())
+}
+
+pub(super) fn search(store: &PgStore, q: &Query, page: Page) -> Result<SearchPage> {
+    let (wh, params) = compile_where(q, &PgDialect);
+    let mut c = store.conn()?;
+    let mut ps = to_params(&params);
+    let total: i64 = c
+        .query_one(&format!("SELECT COUNT(*) FROM file f {wh}"), &refs(&ps))?
+        .get(0);
+    let order = pg_order(q);
     let n = ps.len();
     let sql = format!(
         "SELECT f.id, f.name, f.rel_path, f.root_id, f.kind, f.taken_at, f.make, f.model, f.lat, f.lon, \
          EXISTS (SELECT 1 FROM thumbnail th WHERE th.file_id = f.id), f.mark_stars, f.mark_color FROM file f {wh} \
-         ORDER BY ({col} IS NULL), {col} {dir}, f.id LIMIT ${}::int8 OFFSET ${}::int8",
+         {order} LIMIT ${}::int8 OFFSET ${}::int8",
         n + 1,
         n + 2
     );

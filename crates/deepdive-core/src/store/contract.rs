@@ -90,6 +90,7 @@ macro_rules! contract_test_list {
                 marks_are_saved_and_survive_reindex,
                 search_filters_by_mark,
                 search_hides_raw_files,
+                hit_refs_list_every_hit_in_search_order,
                 new_iptc_fields_roundtrip_and_are_overwritten,
                 search_filters_by_every_iptc_text_field,
                 search_filters_by_urgency_and_iptc_date,
@@ -556,6 +557,38 @@ pub(crate) mod store_cases {
                 id
             ),
             1
+        );
+    }
+
+    pub(crate) fn hit_refs_list_every_hit_in_search_order(h: &dyn Harness) {
+        use crate::query::{Page, Query, SortField};
+        let s = h.store();
+        let (r, _d) = root(h);
+        let files: Vec<ScannedFile> = (0..7)
+            .map(|i| ScannedFile {
+                ext: if i == 3 { "nef".into() } else { "jpg".into() },
+                ..sf(&format!("d/f{i}.{}", if i == 3 { "nef" } else { "jpg" }), 1)
+            })
+            .collect();
+        s.upsert_scanned(r, &files).unwrap();
+        let q = Query {
+            sort: SortField::Name,
+            sort_desc: true,
+            ..Query::default()
+        };
+        let refs = s.hit_refs(&q).unwrap();
+        let page = s.search(&q, Page { offset: 0, limit: 3 }).unwrap();
+        assert_eq!(refs.len(), 7, "no paging");
+        let first: Vec<_> = refs.iter().take(3).map(|h| h.id).collect();
+        assert_eq!(first, page.hits.iter().map(|h| h.id).collect::<Vec<_>>(), "same order");
+        assert_eq!(refs[0].name, "f6.jpg");
+        assert_eq!((refs[0].root_id, refs[0].rel_path.as_str()), (r, "d/f6.jpg"));
+        let no_raw = Query { hide_raw: true, ..q };
+        let names: Vec<_> = s.hit_refs(&no_raw).unwrap().into_iter().map(|h| h.name).collect();
+        assert_eq!(
+            names,
+            ["f6.jpg", "f5.jpg", "f4.jpg", "f2.jpg", "f1.jpg", "f0.jpg"],
+            "the conditions of the search"
         );
     }
 

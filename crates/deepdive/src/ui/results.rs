@@ -162,7 +162,7 @@ fn arrow_keys(ui: &Ui, lib: &mut Library, cols: usize) {
     }
 }
 
-/// Ctrl+A selects every loaded hit, Esc goes back to the current file alone; not while a text field has the
+/// Ctrl+A selects every hit of the search, Esc goes back to the current file alone; not while a text field has the
 /// keyboard, the lightbox or an edit window is open (they take Esc themselves) or a dialog asks something.
 fn selection_keys(ui: &Ui, lib: &mut Library) {
     if lib.lightbox.is_some() || lib.editor_open || lib.dialog.is_some() || ui.ctx().text_edit_focused() {

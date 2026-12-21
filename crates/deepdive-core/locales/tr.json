@@ -546,5 +546,6 @@
   "edit.progress": "{done} / {total}",
   "edit.stopping": "Geçerli dosyadan sonra durduruluyor …",
   "edit.summary": "{changed} değiştirildi, {skipped} atlandı, {failed} hata",
-  "edit.batch_not_reread": "Bunlardan {count} tanesi kaydedildi ancak yeniden okunamadı. Dizin bir sonraki dizinlemede güncellenecek."
+  "edit.batch_not_reread": "Bunlardan {count} tanesi kaydedildi ancak yeniden okunamadı. Dizin bir sonraki dizinlemede güncellenecek.",
+  "edit.selecting": "Tüm sonuçlar seçiliyor …"
 }

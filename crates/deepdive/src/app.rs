@@ -1130,6 +1130,8 @@ impl App {
             Availability::Disabled("edit.moving")
         } else if self.editing.is_open() {
             Availability::Disabled("edit.already_open")
+        } else if self.lib.selection_pending() {
+            Availability::Disabled("edit.selecting")
         } else {
             Availability::Ready
         })
@@ -1141,13 +1143,11 @@ impl App {
         if self.batch_availability() != Some(Availability::Ready) {
             return;
         }
-        let picked: std::collections::HashSet<_> = self.lib.selected_ids().into_iter().collect();
+        // all selected files, also those of the search not loaded yet (select all)
         let items = self
             .lib
-            .results
-            .hits
-            .iter()
-            .filter(|h| picked.contains(&h.id))
+            .selected_refs()
+            .into_iter()
             .map(|hit| {
                 let root = self.lib.root(hit.root_id).filter(|r| can_open(r));
                 let target = if !is_jpeg_name(Path::new(&hit.rel_path)) {
@@ -1157,7 +1157,7 @@ impl App {
                 };
                 BatchItem {
                     id: hit.id,
-                    name: hit.name.clone(),
+                    name: hit.name,
                     target,
                 }
             })

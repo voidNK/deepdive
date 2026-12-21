@@ -4200,4 +4200,77 @@ mod edit {
         assert!(h.query_by_label("1 changed, 2 skipped, 0 failed").is_some());
         assert_eq!(writer.inner.writes().len(), 1, "no further file");
     }
+
+    /// Steps without a pause until `done` (many quick round trips through the edit thread).
+    fn spin_until(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&Harness<'static, App>) -> bool) {
+        let start = Instant::now();
+        while !done(h) {
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+            h.step();
+        }
+    }
+
+    /// Ctrl+A picks every hit of the search, also those beyond the loaded first page; the edit writes all of them, and
+    /// the selection survives the search that follows.
+    #[test]
+    fn select_all_and_apply_writes_every_hit_beyond_the_first_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Viele");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            language: Some("en".into()),
+            scan_on_start: false,
+            edit_mode: true,
+            ..Config::default()
+        };
+        let app = App::for_test(Dirs::in_dir(tmp.path()), cfg);
+        let mut h = Harness::builder()
+            .with_size([1440.0, 900.0])
+            .with_context_setup(egui_extras::install_image_loaders)
+            .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app);
+        let writer = Arc::new(RecordingWriter::default());
+        h.state_mut().set_edit_writer(writer.clone());
+        ready(&mut h);
+        seed_many(&mut h, &dir, 450);
+        step_until(&mut h, "the first page", |h| h.query_by_label("Hits: 450").is_some());
+        h.run();
+        assert_eq!(h.state().lib.results.hits.len(), 200, "one page loaded");
+        h.get_by_role_and_label(Role::Button, "foto0000.jpg").click();
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.step();
+        step_until(&mut h, "every hit", |h| {
+            !h.state().lib.selection_pending() && h.state().lib.selection_len() == 450
+        });
+        h.run();
+        assert!(h.query_all_by_label("450 selected").count() > 0);
+        h.get_by_role_and_label(Role::Button, "Edit 450 files").click();
+        h.run();
+        type_into(&mut h, "Title", "Viele");
+        h.get_by_role_and_label(Role::Button, "Apply").click();
+        h.run();
+        assert!(
+            h.query_by_label("Change 450 files? (0 of them skipped: not JPEG / offline)")
+                .is_some()
+        );
+        h.get_by_role_and_label(Role::Button, "Yes").click();
+        spin_until(&mut h, "the summary", |h| batch_phase(h) == Some(BatchPhase::Finished));
+        let mut paths: Vec<PathBuf> = writer.writes().into_iter().map(|(p, _)| p).collect();
+        paths.sort();
+        let expected: Vec<PathBuf> = (0..450).map(|i| dir.join(format!("foto{i:04}.jpg"))).collect();
+        assert_eq!(paths, expected, "every hit written once");
+        // the one search after the edit keeps the selection, also beyond its first page
+        let last = h.state().store().unwrap().hit_refs(&Default::default()).unwrap();
+        let far = last.iter().find(|r| r.name == "foto0449.jpg").unwrap().id;
+        spin_until(&mut h, "the index and the search", |h| {
+            h.state().store().unwrap().file_detail(far).unwrap().size == 1 && !h.state().lib.selection_pending()
+        });
+        wait_ms(&mut h, 300);
+        assert_eq!(h.state().lib.selection_len(), 450);
+        assert!(h.state().lib.selected_ids().contains(&far));
+    }
 }

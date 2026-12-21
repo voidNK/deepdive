@@ -546,5 +546,6 @@
   "edit.progress": "{done} di {total}",
   "edit.stopping": "Interruzione dopo il file corrente …",
   "edit.summary": "{changed} modificati, {skipped} saltati, {failed} con errore",
-  "edit.batch_not_reread": "{count} di essi sono stati salvati, ma non è stato possibile rileggerli. L’indice verrà aggiornato alla prossima indicizzazione."
+  "edit.batch_not_reread": "{count} di essi sono stati salvati, ma non è stato possibile rileggerli. L’indice verrà aggiornato alla prossima indicizzazione.",
+  "edit.selecting": "Selezione di tutti i risultati …"
 }

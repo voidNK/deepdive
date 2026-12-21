@@ -546,5 +546,6 @@
   "edit.progress": "{done} / {total}",
   "edit.stopping": "現在のファイルの後で中止します …",
   "edit.summary": "{changed} 件変更、{skipped} 件スキップ、{failed} 件エラー",
-  "edit.batch_not_reread": "{count} 件は保存されましたが、再度読み込めませんでした。次回のインデックス作成時にインデックスが更新されます。"
+  "edit.batch_not_reread": "{count} 件は保存されましたが、再度読み込めませんでした。次回のインデックス作成時にインデックスが更新されます。",
+  "edit.selecting": "すべての結果を選択中 …"
 }

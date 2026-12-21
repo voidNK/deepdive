@@ -27,7 +27,7 @@ use crate::model::{
 };
 use crate::paths::normalize_root;
 use crate::query::sql::{SqlValue, SqliteDialect, compile_map_clusters, compile_where};
-use crate::query::{Facet, Hit, MapCluster, MapRequest, Page, Query, SearchPage, SortField};
+use crate::query::{Facet, Hit, HitRef, MapCluster, MapRequest, Page, Query, SearchPage, SortField};
 
 static MEM_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -512,6 +512,19 @@ fn rebuild_fts(tx: &Transaction, id: FileId) -> Result<()> {
     tx.prepare_cached(FTS_INSERT)?
         .execute(params![id, keywords.join(" "), persons.join(" ")])?;
     Ok(())
+}
+
+/// The ORDER BY of a search (and of `hit_refs`, which lists the same hits in the same order).
+fn sqlite_order(q: &Query) -> String {
+    let col = match q.sort {
+        SortField::TakenAt => "f.taken_at",
+        SortField::Name => "dd_fold(f.name)",
+        SortField::Size => "f.size",
+        SortField::Make => "dd_fold(f.make)",
+        SortField::IndexedAt => "f.indexed_at",
+    };
+    let dir = if q.sort_desc { "DESC" } else { "ASC" };
+    format!("ORDER BY ({col} IS NULL), {col} {dir}, f.id")
 }
 
 impl Store for SqliteStore {
@@ -1194,19 +1207,12 @@ impl Store for SqliteStore {
             params_from_iter(to_values(&params)),
             |r| r.get(0),
         )?;
-        let col = match q.sort {
-            SortField::TakenAt => "f.taken_at",
-            SortField::Name => "dd_fold(f.name)",
-            SortField::Size => "f.size",
-            SortField::Make => "dd_fold(f.make)",
-            SortField::IndexedAt => "f.indexed_at",
-        };
-        let dir = if q.sort_desc { "DESC" } else { "ASC" };
+        let order = sqlite_order(q);
         let n = params.len();
         let sql = format!(
             "SELECT f.id, f.name, f.rel_path, f.root_id, f.kind, f.taken_at, f.make, f.model, f.lat, f.lon, \
              EXISTS (SELECT 1 FROM thumbnail th WHERE th.file_id = f.id), f.mark_stars, f.mark_color FROM file f {wh} \
-             ORDER BY ({col} IS NULL), {col} {dir}, f.id LIMIT ?{} OFFSET ?{}",
+             {order} LIMIT ?{} OFFSET ?{}",
             n + 1,
             n + 2
         );
@@ -1236,6 +1242,27 @@ impl Store for SqliteStore {
             total: total as u64,
             hits,
         })
+    }
+
+    fn hit_refs(&self, q: &Query) -> Result<Vec<HitRef>> {
+        let (wh, params) = compile_where(q, &SqliteDialect);
+        let sql = format!(
+            "SELECT f.id, f.root_id, f.rel_path, f.name FROM file f {wh} {}",
+            sqlite_order(q)
+        );
+        let c = lock(&self.reader)?;
+        let refs = c
+            .prepare(&sql)?
+            .query_map(params_from_iter(to_values(&params)), |r| {
+                Ok(HitRef {
+                    id: r.get(0)?,
+                    root_id: r.get(1)?,
+                    rel_path: r.get(2)?,
+                    name: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(refs)
     }
 
     fn facet(&self, q: &Query, facet: Facet, limit: usize) -> Result<Vec<(String, u64)>> {

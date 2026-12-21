@@ -545,5 +545,6 @@
   "edit.progress": "{done} von {total}",
   "edit.stopping": "Wird nach der laufenden Datei abgebrochen …",
   "edit.summary": "{changed} geändert, {skipped} übersprungen, {failed} Fehler",
-  "edit.batch_not_reread": "Davon wurden {count} gespeichert, ließen sich aber nicht erneut lesen. Der Index wird beim nächsten Indexlauf aktualisiert."
+  "edit.batch_not_reread": "Davon wurden {count} gespeichert, ließen sich aber nicht erneut lesen. Der Index wird beim nächsten Indexlauf aktualisiert.",
+  "edit.selecting": "Alle Treffer werden ausgewählt …"
 }

@@ -545,5 +545,6 @@
   "edit.progress": "{done} of {total}",
   "edit.stopping": "Stopping after the current file …",
   "edit.summary": "{changed} changed, {skipped} skipped, {failed} failed",
-  "edit.batch_not_reread": "{count} of them were saved but could not be read again. The index will be updated at the next index run."
+  "edit.batch_not_reread": "{count} of them were saved but could not be read again. The index will be updated at the next index run.",
+  "edit.selecting": "Selecting all hits …"
 }
