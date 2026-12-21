@@ -126,6 +126,8 @@ pub struct Library {
     pub facets: Vec<(Facet, Vec<(String, u64)>)>,
     pub form: SearchForm,
     pub show_more_filters: bool,
+    /// The tab of the search form shown (kept while the form is closed, not across restarts).
+    pub form_tab: crate::form::FormTab,
     /// Text typed into the "add keyword" field of the full form.
     pub keyword_input: String,
     pub dialog: Option<Dialog>,
@@ -290,6 +292,7 @@ impl Library {
             last_form: form.clone(),
             form,
             show_more_filters: false,
+            form_tab: crate::form::FormTab::General,
             keyword_input: String::new(),
             dialog: None,
             status: None,

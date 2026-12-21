@@ -10,7 +10,7 @@ use eframe::egui::{self, Response, Stroke, StrokeKind};
 use egui_extras::DatePickerButton;
 
 use crate::app::App;
-use crate::form::{Field, FormError, GpsMode, TagRow};
+use crate::form::{Field, FormError, FormTab, FormValue, GpsMode, SearchForm, TagRow};
 use crate::library::{Dialog, Library};
 
 const EDIT_WIDTH: f32 = 90.0;
@@ -18,10 +18,8 @@ const WIDE_EDIT: f32 = 220.0;
 /// Share of the height below the toolbar the open form may take before it scrolls; never less than `MIN_HEIGHT`.
 const MAX_HEIGHT_SHARE: f32 = 0.7;
 const MIN_HEIGHT: f32 = 340.0;
-/// Width one of the side-by-side columns (IPTC, EXIF) needs at least.
+/// Width one column of the form needs at least (1-3 columns).
 const COLUMN_MIN: f32 = 360.0;
-/// Share of a column the text fields take; the labels get the rest.
-const FIELD_SHARE: f32 = 0.5;
 
 /// What the field widgets need to mark errors.
 struct Marks<'a> {
@@ -194,8 +192,236 @@ pub(super) fn combo<T: Copy + PartialEq>(
         .labelled_by(label);
 }
 
-/// Draws the form if the user opened it: general fields on top, then IPTC beside EXIF and the file fields (one
-/// under the other when the area is narrow), then the tag conditions.
+/// One entry of a tab of the form.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Item {
+    /// A text field in a column.
+    Text(Field),
+    /// A short value (a code, an ID, a number): a narrow text field in a column.
+    Narrow(Field),
+    /// A long text over the full width, one line.
+    Wide(Field),
+    /// A long text over the full width, three lines.
+    Lines(Field),
+    /// A min / max pair, named by its min field.
+    Range(Field),
+    Taken,
+    Type,
+    HideRaw,
+    /// The keyword list (full width); `any` adds the "any of them" check box.
+    Keywords {
+        any: bool,
+    },
+    Make,
+    Model,
+    Lens,
+    Rating,
+    MarkStars,
+    MarkColor,
+    Urgency,
+    IptcCreated,
+    Gps,
+    OnlyErrors,
+    Sort,
+    /// The free tag conditions (full width).
+    Tags,
+}
+
+impl Item {
+    /// Whether the item takes the full width (the others flow into columns).
+    fn is_wide(self) -> bool {
+        matches!(
+            self,
+            Item::Wide(_) | Item::Lines(_) | Item::Keywords { .. } | Item::Tags
+        )
+    }
+
+    /// The values the item edits (for the counters and the error marks of the tabs); the tag rows come from the form.
+    fn values(self, form: &SearchForm) -> Vec<FormValue> {
+        match self {
+            Item::Text(f) | Item::Narrow(f) | Item::Wide(f) | Item::Lines(f) => vec![f.into()],
+            Item::Range(min) => vec![min.into(), range_max(min).into()],
+            Item::Taken => vec![FormValue::TakenFrom, FormValue::TakenTo],
+            Item::Type => vec![FormValue::Type],
+            Item::HideRaw => vec![FormValue::HideRaw],
+            Item::Keywords { .. } => vec![FormValue::Keywords],
+            Item::Make => vec![FormValue::Make],
+            Item::Model => vec![FormValue::Model],
+            Item::Lens => vec![FormValue::Lens],
+            Item::Rating => vec![FormValue::MinRating],
+            Item::MarkStars => vec![FormValue::MarkStars],
+            Item::MarkColor => vec![FormValue::MarkColor],
+            Item::Urgency => vec![FormValue::MaxUrgency],
+            Item::IptcCreated => vec![FormValue::IptcCreatedFrom, FormValue::IptcCreatedTo],
+            Item::Gps => vec![FormValue::Gps],
+            Item::OnlyErrors => vec![FormValue::OnlyErrors],
+            Item::Sort => Vec::new(),
+            Item::Tags => (0..form.tags.len()).map(FormValue::Tag).collect(),
+        }
+    }
+}
+
+/// What each tab shows (spec 3). The general tab repeats the most common fields of the others: same values.
+fn tab_items(tab: FormTab) -> &'static [Item] {
+    use Item::*;
+    match tab {
+        FormTab::General => &[
+            Wide(Field::Text),
+            Taken,
+            Type,
+            HideRaw,
+            Text(Field::Persons),
+            Text(Field::City),
+            Text(Field::Country),
+            Text(Field::Creator),
+            Make,
+            Rating,
+            MarkStars,
+            MarkColor,
+            Keywords { any: false },
+        ],
+        FormTab::Content => &[
+            Text(Field::Title),
+            Text(Field::Headline),
+            Text(Field::DescriptionWriter),
+            Text(Field::Persons),
+            Text(Field::Organisations),
+            Text(Field::Event),
+            Text(Field::Category),
+            Text(Field::SupplementalCategory),
+            Text(Field::Genre),
+            Text(Field::SceneCodes),
+            Text(Field::SubjectCodes),
+            Lines(Field::Caption),
+            Keywords { any: true },
+        ],
+        FormTab::Location => &[
+            Text(Field::Sublocation),
+            Text(Field::City),
+            Text(Field::Region),
+            Text(Field::Country),
+            Narrow(Field::CountryCode),
+            Text(Field::LocationShown),
+            Text(Field::LocationCreated),
+        ],
+        FormTab::Rights => &[
+            Text(Field::Creator),
+            Text(Field::CreatorTitle),
+            Text(Field::Credit),
+            Text(Field::Copyright),
+            Text(Field::CopyrightOwner),
+            Narrow(Field::JobId),
+            Urgency,
+            IptcCreated,
+            Text(Field::DigitalSourceType),
+            Text(Field::ModelRelease),
+            Text(Field::PropertyRelease),
+            Wide(Field::CreatorContact),
+            Lines(Field::UsageTerms),
+            Lines(Field::Instructions),
+        ],
+        FormTab::Technical => &[
+            Make,
+            Model,
+            Lens,
+            Range(Field::IsoMin),
+            Range(Field::FNumberMin),
+            Range(Field::ExposureMin),
+            Range(Field::FocalMin),
+            Narrow(Field::MinMegapixels),
+            Range(Field::DurationMin),
+            Gps,
+        ],
+        FormTab::File => &[Text(Field::PathContains), Range(Field::SizeMbMin), OnlyErrors, Sort],
+        FormTab::Tags => &[Tags],
+    }
+}
+
+/// The values a tab edits.
+fn tab_values(tab: FormTab, form: &SearchForm) -> Vec<FormValue> {
+    tab_items(tab).iter().flat_map(|item| item.values(form)).collect()
+}
+
+/// How many filters of the tab are active (a range counts its min and its max).
+fn active_count(tab: FormTab, form: &SearchForm) -> usize {
+    tab_values(tab, form).into_iter().filter(|v| form.is_active(*v)).count()
+}
+
+/// The first error of a field the tab shows.
+fn tab_error<'e>(tab: FormTab, form: &SearchForm, errors: &'e [FormError]) -> Option<&'e FormError> {
+    let values = tab_values(tab, form);
+    errors.iter().find(|e| values.contains(&FormValue::from(e.field)))
+}
+
+/// Catalog key of the label and the text of a text field; `None` for fields that are no plain text.
+fn text_of(f: &mut SearchForm, field: Field) -> Option<(&'static str, &mut String)> {
+    Some(match field {
+        Field::Text => ("form.text", &mut f.text),
+        Field::Persons => ("form.persons", &mut f.persons),
+        Field::Event => ("form.event", &mut f.event),
+        Field::Category => ("form.category", &mut f.category),
+        Field::Sublocation => ("form.sublocation", &mut f.sublocation),
+        Field::City => ("form.city", &mut f.city),
+        Field::Region => ("form.region", &mut f.region),
+        Field::Country => ("form.country", &mut f.country),
+        Field::Creator => ("form.creator", &mut f.creator),
+        Field::Credit => ("form.credit", &mut f.credit),
+        Field::Caption => ("form.caption", &mut f.caption),
+        Field::JobId => ("form.job_id", &mut f.job_id),
+        Field::PathContains => ("form.path", &mut f.path_contains),
+        Field::MinMegapixels => ("form.min_mp", &mut f.min_mp),
+        Field::Title => ("detail.title", &mut f.title),
+        Field::Headline => ("detail.headline", &mut f.headline),
+        Field::Copyright => ("detail.copyright", &mut f.copyright),
+        Field::CreatorTitle => ("detail.creator_title", &mut f.creator_title),
+        Field::Instructions => ("detail.instructions", &mut f.instructions),
+        Field::CountryCode => ("form.country_code", &mut f.country_code),
+        Field::SupplementalCategory => ("form.supplemental_category", &mut f.supplemental_category),
+        Field::DescriptionWriter => ("form.description_writer", &mut f.description_writer),
+        Field::UsageTerms => ("form.usage_terms", &mut f.usage_terms),
+        Field::CopyrightOwner => ("form.copyright_owner", &mut f.copyright_owner),
+        Field::CreatorContact => ("form.creator_contact", &mut f.creator_contact),
+        Field::Genre => ("form.genre", &mut f.genre),
+        Field::SceneCodes => ("form.scene_codes", &mut f.scene_codes),
+        Field::SubjectCodes => ("form.subject_codes", &mut f.subject_codes),
+        Field::Organisations => ("form.organisations", &mut f.organisations),
+        Field::LocationShown => ("form.location_shown", &mut f.location_shown),
+        Field::LocationCreated => ("form.location_created", &mut f.location_created),
+        Field::DigitalSourceType => ("form.digital_source_type", &mut f.digital_source_type),
+        Field::ModelRelease => ("form.model_release", &mut f.model_release),
+        Field::PropertyRelease => ("form.property_release", &mut f.property_release),
+        _ => return None,
+    })
+}
+
+/// The max field that goes with a range's min field.
+fn range_max(min: Field) -> Field {
+    match min {
+        Field::IsoMin => Field::IsoMax,
+        Field::FNumberMin => Field::FNumberMax,
+        Field::ExposureMin => Field::ExposureMax,
+        Field::FocalMin => Field::FocalMax,
+        Field::SizeMbMin => Field::SizeMbMax,
+        Field::DurationMin => Field::DurationMax,
+        other => other,
+    }
+}
+
+/// Catalog key of the label and both texts of a range, named by its min field.
+fn range_of(f: &mut SearchForm, min: Field) -> Option<(&'static str, &mut String, &mut String)> {
+    Some(match min {
+        Field::IsoMin => ("form.iso", &mut f.iso_min, &mut f.iso_max),
+        Field::FNumberMin => ("form.f_number", &mut f.f_min, &mut f.f_max),
+        Field::ExposureMin => ("form.exposure", &mut f.exposure_min, &mut f.exposure_max),
+        Field::FocalMin => ("form.focal", &mut f.focal_min, &mut f.focal_max),
+        Field::SizeMbMin => ("form.size_mb", &mut f.size_mb_min, &mut f.size_mb_max),
+        Field::DurationMin => ("form.duration", &mut f.duration_min, &mut f.duration_max),
+        _ => return None,
+    })
+}
+
+/// Draws the form if the user opened it: the tab bar, the chosen tab (short fields in 1-3 columns, long ones over the
+/// full width) and the buttons.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let cat = app.cat;
     let lib = &mut app.lib;
@@ -210,32 +436,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     };
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        tab_bar(lib, &cat, &errors, ui);
+        ui.separator();
+        let tab = lib.form_tab;
         let max_height = (ui.available_height() * MAX_HEIGHT_SHARE).max(MIN_HEIGHT);
         egui::ScrollArea::vertical()
-            .id_salt("full_form")
+            .id_salt(("full_form", tab))
             .max_height(max_height)
-            .show(ui, |ui| {
-                form_grid(ui, "full_form_top", |ui| top(lib, &cat, &marks, ui));
-                ui.add_space(6.0);
-                if ui.available_width() >= 2.0 * COLUMN_MIN {
-                    ui.columns(2, |cols| {
-                        section(&mut cols[0], &marks, "IPTC", |ui| iptc(lib, &cat, &marks, ui));
-                        section(&mut cols[1], &marks, "EXIF", |ui| exif(lib, &cat, &marks, ui));
-                        cols[1].add_space(6.0);
-                        section(&mut cols[1], &marks, cat.tr("tag.ns.file"), |ui| {
-                            bottom(lib, &cat, &marks, ui)
-                        });
-                    });
-                } else {
-                    section(ui, &marks, "IPTC", |ui| iptc(lib, &cat, &marks, ui));
-                    ui.add_space(6.0);
-                    section(ui, &marks, "EXIF", |ui| exif(lib, &cat, &marks, ui));
-                    ui.add_space(6.0);
-                    section(ui, &marks, cat.tr("tag.ns.file"), |ui| bottom(lib, &cat, &marks, ui));
-                }
-                ui.add_space(6.0);
-                tag_rows(lib, &cat, &marks, ui);
-            });
+            .show(ui, |ui| tab_body(tab, lib, &cat, &marks, ui));
         ui.separator();
         ui.horizontal(|ui| {
             if ui.button(cat.tr("form.reset")).clicked() {
@@ -251,54 +459,151 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-/// A two-column grid (label, field).
-fn form_grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Grid::new(id).num_columns(2).spacing([12.0, 6.0]).show(ui, add);
+/// One button per tab, with the number of its active filters; red (with the error as tooltip) when one of its fields
+/// is invalid.
+fn tab_bar(lib: &mut Library, cat: &Catalog, errors: &[FormError], ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
+        for tab in FormTab::ALL {
+            let name = cat.tr(tab.key());
+            let text = match active_count(tab, &lib.form) {
+                0 => name.to_string(),
+                n => format!("{name} ({n})"),
+            };
+            let error = tab_error(tab, &lib.form, errors);
+            let mut text = egui::RichText::new(text);
+            if error.is_some() {
+                text = text.color(ui.visuals().error_fg_color);
+            }
+            let mut response = ui.selectable_label(lib.form_tab == tab, text);
+            if let Some(e) = error {
+                response = response.on_hover_text(cat.tr(e.key));
+            }
+            if response.clicked() {
+                lib.form_tab = tab;
+            }
+        }
+    });
 }
 
-/// A heading over the fields of one column; the text fields take a share of the column's width.
-fn section(ui: &mut egui::Ui, m: &Marks, heading: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.label(egui::RichText::new(heading).strong().size(15.0));
-    ui.add_space(2.0);
-    m.width
-        .set((ui.available_width() * FIELD_SHARE).clamp(EDIT_WIDTH, WIDE_EDIT));
-    add(ui);
+/// The items of a tab: runs of short items in columns, the wide ones between them over the full width.
+fn tab_body(tab: FormTab, lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
+    let items = tab_items(tab);
+    let mut start = 0;
+    for (i, item) in items.iter().enumerate() {
+        if item.is_wide() {
+            if start < i {
+                columns(&items[start..i], (tab, i), lib, cat, m, ui);
+                ui.add_space(6.0);
+            }
+            draw_wide(*item, lib, cat, m, ui);
+            ui.add_space(6.0);
+            start = i + 1;
+        }
+    }
+    columns(&items[start..], (tab, items.len()), lib, cat, m, ui);
+}
+
+/// Catalog key of the label in front of a short item (`None`: no label).
+fn label_key(item: Item, f: &mut SearchForm) -> Option<&'static str> {
+    match item {
+        Item::Text(field) | Item::Narrow(field) => text_of(f, field).map(|(key, _)| key),
+        Item::Range(min) => range_of(f, min).map(|(key, ..)| key),
+        Item::Taken => Some("form.taken"),
+        Item::Type => Some("form.type"),
+        Item::Make => Some("filter.camera"),
+        Item::Model => Some("form.model"),
+        Item::Lens => Some("form.lens"),
+        Item::Rating => Some("form.rating"),
+        Item::MarkStars => Some("form.mark_stars"),
+        Item::MarkColor => Some("form.mark_color"),
+        Item::Urgency => Some("form.urgency_max"),
+        Item::IptcCreated => Some("form.iptc_created"),
+        // the position fields of a radius or a box have their own (short) labels
+        Item::Gps => Some("form.gps"),
+        Item::Sort => Some("form.sort"),
+        Item::HideRaw | Item::OnlyErrors | Item::Wide(_) | Item::Lines(_) | Item::Keywords { .. } | Item::Tags => None,
+    }
+}
+
+/// Short items in as many columns as fit (1-3, at least `COLUMN_MIN` each), filled one column after the other. The
+/// text fields take what the longest label of their column leaves.
+fn columns(items: &[Item], id: (FormTab, usize), lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
+    if items.is_empty() {
+        return;
+    }
+    let fit = ((ui.available_width() / COLUMN_MIN) as usize).clamp(1, 3);
+    let per = items.len().div_ceil(fit.min(items.len()));
+    let n = items.len().div_ceil(per);
+    let spacing = 12.0;
+    ui.columns(n, |cols| {
+        for (c, (col, chunk)) in cols.iter_mut().zip(items.chunks(per)).enumerate() {
+            let label = chunk
+                .iter()
+                .filter_map(|item| label_key(*item, &mut lib.form))
+                .map(|key| {
+                    egui::WidgetText::from(cat.tr(key))
+                        .into_galley(
+                            col,
+                            Some(egui::TextWrapMode::Extend),
+                            f32::INFINITY,
+                            egui::TextStyle::Body,
+                        )
+                        .size()
+                        .x
+                })
+                .fold(0.0, f32::max);
+            m.width
+                .set((col.available_width() - label - spacing).clamp(EDIT_WIDTH, WIDE_EDIT));
+            egui::Grid::new(("full_form_grid", id, c))
+                .num_columns(2)
+                .spacing([spacing, 6.0])
+                .show(col, |ui| {
+                    for item in chunk {
+                        draw(*item, lib, cat, m, ui);
+                    }
+                });
+        }
+    });
     m.width.set(WIDE_EDIT);
 }
 
-/// Free text, date and type.
-fn top(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
-    let f = &mut lib.form;
-    m.text_row(ui, cat.tr("form.text"), &mut f.text, Field::Text);
-
-    ui.label(cat.tr("form.taken"));
-    ui.horizontal(|ui| {
-        date_field(ui, cat.tr("filter.date_from"), "full_from", &mut f.taken_from);
-        date_field(ui, cat.tr("filter.date_to"), "full_to", &mut f.taken_to);
-    });
-    ui.end_row();
-
-    ui.label(cat.tr("form.type"));
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut f.photo, cat.tr("filter.photos"));
-        ui.checkbox(&mut f.video, cat.tr("filter.videos"));
-        ui.checkbox(&mut f.hide_raw, cat.tr("filter.hide_raw"));
-    });
-    ui.end_row();
+/// A full-width item: the label above the field(s).
+fn draw_wide(item: Item, lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
+    let (field, rows) = match item {
+        Item::Wide(field) => (field, 1),
+        Item::Lines(field) => (field, 3),
+        Item::Keywords { any } => return keywords(lib, cat, any, ui),
+        Item::Tags => return tag_rows(lib, cat, m, ui),
+        _ => return,
+    };
+    let Some((key, value)) = text_of(&mut lib.form, field) else {
+        return;
+    };
+    let label = ui.label(cat.tr(key));
+    let edit = if rows == 1 {
+        egui::TextEdit::singleline(value)
+    } else {
+        egui::TextEdit::multiline(value).desired_rows(rows)
+    };
+    let response = ui.add(edit.desired_width(f32::INFINITY)).labelled_by(label.id);
+    m.mark(ui, response, field);
 }
 
-/// The descriptive fields: keywords, persons, place, creator and the like.
-fn iptc(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
+/// The keywords: a field to add one, the chosen ones as buttons (a click removes one), with `any` the "any of them"
+/// check box.
+fn keywords(lib: &mut Library, cat: &Catalog, any: bool, ui: &mut egui::Ui) {
     let Library {
         form: f, keyword_input, ..
     } = lib;
-    ui.label(cat.tr("filter.keywords"));
-    keyword_chips(&mut f.keywords, cat, ui);
-    ui.horizontal(|ui| {
-        let l = ui.label(cat.tr("form.keyword_new"));
+    let label = ui.label(cat.tr("filter.keywords"));
+    ui.horizontal_wrapped(|ui| {
         let edit = ui
-            .add(egui::TextEdit::singleline(keyword_input).desired_width(m.width.get()))
-            .labelled_by(l.id);
+            .add(
+                egui::TextEdit::singleline(keyword_input)
+                    .hint_text(cat.tr("form.keyword_new"))
+                    .desired_width(WIDE_EDIT),
+            )
+            .labelled_by(label.id);
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let word = keyword_input.trim().to_string();
         if (enter || ui.button(cat.tr("form.keyword_add")).clicked()) && !word.is_empty() {
@@ -307,306 +612,215 @@ fn iptc(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
             }
             keyword_input.clear();
         }
-    });
-    ui.checkbox(&mut f.keywords_any, cat.tr("form.keywords_any"));
-    ui.add_space(4.0);
-    form_grid(ui, "full_form_iptc", |ui| {
-        m.text_row(ui, cat.tr("form.persons"), &mut f.persons, Field::Persons);
-        m.text_row(ui, cat.tr("form.event"), &mut f.event, Field::Event);
-        m.text_row(ui, cat.tr("form.category"), &mut f.category, Field::Category);
-        m.text_row(ui, cat.tr("form.sublocation"), &mut f.sublocation, Field::Sublocation);
-        m.text_row(ui, cat.tr("form.city"), &mut f.city, Field::City);
-        m.text_row(ui, cat.tr("form.region"), &mut f.region, Field::Region);
-        m.text_row(ui, cat.tr("form.country"), &mut f.country, Field::Country);
-        m.text_row(ui, cat.tr("form.creator"), &mut f.creator, Field::Creator);
-        m.text_row(ui, cat.tr("form.credit"), &mut f.credit, Field::Credit);
-        m.text_row(ui, cat.tr("form.caption"), &mut f.caption, Field::Caption);
-        m.text_row(ui, cat.tr("form.job_id"), &mut f.job_id, Field::JobId);
-        let label = ui.label(cat.tr("form.rating"));
-        egui::ComboBox::from_id_salt("min_rating")
-            .selected_text(
-                f.min_rating
-                    .map_or_else(|| cat.tr("filter.any").to_string(), |n| format!("{n}+")),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut f.min_rating, None, cat.tr("filter.any"));
-                for n in 1..=5u8 {
-                    ui.selectable_value(&mut f.min_rating, Some(n), format!("{n}+"));
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        ui.end_row();
-
-        let label = ui.label(cat.tr("form.mark_stars"));
-        egui::ComboBox::from_id_salt("min_mark_stars")
-            .selected_text(
-                f.min_mark_stars
-                    .map_or_else(|| cat.tr("filter.any").to_string(), |n| format!("{n}+")),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut f.min_mark_stars, None, cat.tr("filter.any"));
-                for n in 1..=5u8 {
-                    ui.selectable_value(&mut f.min_mark_stars, Some(n), format!("{n}+"));
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        ui.end_row();
-
-        let label = ui.label(cat.tr("form.mark_color"));
-        egui::ComboBox::from_id_salt("mark_color")
-            .selected_text(
-                f.mark_color
-                    .map_or_else(|| cat.tr("filter.any"), |c| cat.tr(color_key(c))),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut f.mark_color, None, cat.tr("filter.any"));
-                for c in MarkColor::ALL {
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                        super::marks::paint_color_dot(ui.painter(), rect.center(), 5.5, c);
-                        ui.selectable_value(&mut f.mark_color, Some(c), cat.tr(color_key(c)));
-                    });
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        ui.end_row();
-
-        // the plain layout for now: the form gets tabs later
-        m.text_row(ui, cat.tr("detail.title"), &mut f.title, Field::Title);
-        m.text_row(ui, cat.tr("detail.headline"), &mut f.headline, Field::Headline);
-        m.text_row(ui, cat.tr("detail.copyright"), &mut f.copyright, Field::Copyright);
-        m.text_row(
-            ui,
-            cat.tr("detail.creator_title"),
-            &mut f.creator_title,
-            Field::CreatorTitle,
-        );
-        m.text_row(
-            ui,
-            cat.tr("detail.instructions"),
-            &mut f.instructions,
-            Field::Instructions,
-        );
-        m.text_row(ui, cat.tr("form.country_code"), &mut f.country_code, Field::CountryCode);
-        m.text_row(
-            ui,
-            cat.tr("form.supplemental_category"),
-            &mut f.supplemental_category,
-            Field::SupplementalCategory,
-        );
-        m.text_row(
-            ui,
-            cat.tr("form.description_writer"),
-            &mut f.description_writer,
-            Field::DescriptionWriter,
-        );
-        m.text_row(ui, cat.tr("form.usage_terms"), &mut f.usage_terms, Field::UsageTerms);
-        m.text_row(
-            ui,
-            cat.tr("form.copyright_owner"),
-            &mut f.copyright_owner,
-            Field::CopyrightOwner,
-        );
-        m.text_row(
-            ui,
-            cat.tr("form.creator_contact"),
-            &mut f.creator_contact,
-            Field::CreatorContact,
-        );
-        m.text_row(ui, cat.tr("form.genre"), &mut f.genre, Field::Genre);
-        m.text_row(ui, cat.tr("form.scene_codes"), &mut f.scene_codes, Field::SceneCodes);
-        m.text_row(
-            ui,
-            cat.tr("form.subject_codes"),
-            &mut f.subject_codes,
-            Field::SubjectCodes,
-        );
-        m.text_row(
-            ui,
-            cat.tr("form.organisations"),
-            &mut f.organisations,
-            Field::Organisations,
-        );
-        m.text_row(
-            ui,
-            cat.tr("form.location_shown"),
-            &mut f.location_shown,
-            Field::LocationShown,
-        );
-        m.text_row(
-            ui,
-            cat.tr("form.location_created"),
-            &mut f.location_created,
-            Field::LocationCreated,
-        );
-        m.text_row(
-            ui,
-            cat.tr("form.digital_source_type"),
-            &mut f.digital_source_type,
-            Field::DigitalSourceType,
-        );
-        m.text_row(
-            ui,
-            cat.tr("form.model_release"),
-            &mut f.model_release,
-            Field::ModelRelease,
-        );
-        m.text_row(
-            ui,
-            cat.tr("form.property_release"),
-            &mut f.property_release,
-            Field::PropertyRelease,
-        );
-
-        let label = ui.label(cat.tr("form.urgency_max"));
-        egui::ComboBox::from_id_salt("max_urgency")
-            .selected_text(
-                f.max_urgency
-                    .map_or_else(|| cat.tr("filter.any").to_string(), |n| format!("≤ {n}")),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut f.max_urgency, None, cat.tr("filter.any"));
-                for n in 1..=8u8 {
-                    ui.selectable_value(&mut f.max_urgency, Some(n), format!("≤ {n}"));
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        ui.end_row();
-
-        ui.label(cat.tr("form.iptc_created"));
-        ui.horizontal(|ui| {
-            date_field(
-                ui,
-                cat.tr("filter.date_from"),
-                "iptc_created_from",
-                &mut f.iptc_created_from,
-            );
-            date_field(ui, cat.tr("filter.date_to"), "iptc_created_to", &mut f.iptc_created_to);
-        });
-        ui.end_row();
-    });
-}
-
-/// The technical fields: camera, exposure, size, duration and GPS.
-fn exif(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
-    let f = &mut lib.form;
-    form_grid(ui, "full_form_exif", |ui| {
-        opt_row(ui, cat.tr("filter.camera"), &mut f.make, m.width.get());
-        opt_row(ui, cat.tr("form.model"), &mut f.model, m.width.get());
-        opt_row(ui, cat.tr("form.lens"), &mut f.lens, m.width.get());
-        m.range_row(
-            ui,
-            cat.tr("form.iso"),
-            (&mut f.iso_min, Field::IsoMin),
-            (&mut f.iso_max, Field::IsoMax),
-        );
-        m.range_row(
-            ui,
-            cat.tr("form.f_number"),
-            (&mut f.f_min, Field::FNumberMin),
-            (&mut f.f_max, Field::FNumberMax),
-        );
-        m.range_row(
-            ui,
-            cat.tr("form.exposure"),
-            (&mut f.exposure_min, Field::ExposureMin),
-            (&mut f.exposure_max, Field::ExposureMax),
-        );
-        m.range_row(
-            ui,
-            cat.tr("form.focal"),
-            (&mut f.focal_min, Field::FocalMin),
-            (&mut f.focal_max, Field::FocalMax),
-        );
-        m.range_row(
-            ui,
-            cat.tr("form.size_mb"),
-            (&mut f.size_mb_min, Field::SizeMbMin),
-            (&mut f.size_mb_max, Field::SizeMbMax),
-        );
-        m.text_row(ui, cat.tr("form.min_mp"), &mut f.min_mp, Field::MinMegapixels);
-        m.range_row(
-            ui,
-            cat.tr("form.duration"),
-            (&mut f.duration_min, Field::DurationMin),
-            (&mut f.duration_max, Field::DurationMax),
-        );
-
-        let label = ui.label(cat.tr("form.gps"));
-        combo(
-            ui,
-            ("gps_mode", label.id),
-            cat,
-            &mut f.gps_mode,
-            &[
-                GpsMode::Any,
-                GpsMode::Has,
-                GpsMode::Missing,
-                GpsMode::Radius,
-                GpsMode::BBox,
-            ],
-            gps_key,
-        );
-        ui.end_row();
-        match f.gps_mode {
-            GpsMode::Radius => {
-                m.text_row(ui, cat.tr("form.lat"), &mut f.lat, Field::Lat);
-                m.text_row(ui, cat.tr("form.lon"), &mut f.lon, Field::Lon);
-                m.text_row(ui, cat.tr("form.radius_km"), &mut f.radius_km, Field::RadiusKm);
-            }
-            GpsMode::BBox => {
-                m.range_row(
-                    ui,
-                    cat.tr("form.box_lat"),
-                    (&mut f.bbox_min_lat, Field::BoxMinLat),
-                    (&mut f.bbox_max_lat, Field::BoxMaxLat),
-                );
-                m.range_row(
-                    ui,
-                    cat.tr("form.box_lon"),
-                    (&mut f.bbox_min_lon, Field::BoxMinLon),
-                    (&mut f.bbox_max_lon, Field::BoxMaxLon),
-                );
-            }
-            _ => {}
+        if any {
+            ui.add_space(12.0);
+            ui.checkbox(&mut f.keywords_any, cat.tr("form.keywords_any"));
         }
     });
+    keyword_chips(&mut f.keywords, cat, ui);
 }
 
-/// Path, errors only and the sort order.
-fn bottom(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
+/// A drop-down "any / at least n" (or "at most n") over `range`.
+fn number_combo(
+    ui: &mut egui::Ui,
+    cat: &Catalog,
+    label: &str,
+    id: &str,
+    value: &mut Option<u8>,
+    range: std::ops::RangeInclusive<u8>,
+    text: fn(u8) -> String,
+) {
+    let label = ui.label(label);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(value.map_or_else(|| cat.tr("filter.any").to_string(), text))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, None, cat.tr("filter.any"));
+            for n in range {
+                ui.selectable_value(value, Some(n), text(n));
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    ui.end_row();
+}
+
+/// One item in a column's grid: label and field(s), then the end of the row.
+fn draw(item: Item, lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
     let f = &mut lib.form;
-    form_grid(ui, "full_form_file", |ui| {
-        m.text_row(ui, cat.tr("form.path"), &mut f.path_contains, Field::PathContains);
+    match item {
+        Item::Text(field) => {
+            if let Some((key, value)) = text_of(f, field) {
+                m.text_row(ui, cat.tr(key), value, field);
+            }
+        }
+        Item::Narrow(field) => {
+            if let Some((key, value)) = text_of(f, field) {
+                let l = ui.label(cat.tr(key));
+                m.edit(ui, &l, value, field, EDIT_WIDTH);
+                ui.end_row();
+            }
+        }
+        Item::Range(min) => {
+            if let Some((key, lo, hi)) = range_of(f, min) {
+                m.range_row(ui, cat.tr(key), (lo, min), (hi, range_max(min)));
+            }
+        }
+        Item::Wide(_) | Item::Lines(_) | Item::Keywords { .. } | Item::Tags => {}
+        Item::Taken => {
+            ui.label(cat.tr("form.taken"));
+            ui.vertical(|ui| {
+                date_field(ui, cat.tr("filter.date_from"), "full_from", &mut f.taken_from);
+                date_field(ui, cat.tr("filter.date_to"), "full_to", &mut f.taken_to);
+            });
+            ui.end_row();
+        }
+        Item::Type => {
+            ui.label(cat.tr("form.type"));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut f.photo, cat.tr("filter.photos"));
+                ui.checkbox(&mut f.video, cat.tr("filter.videos"));
+            });
+            ui.end_row();
+        }
+        Item::HideRaw => {
+            ui.label("");
+            ui.checkbox(&mut f.hide_raw, cat.tr("filter.hide_raw"));
+            ui.end_row();
+        }
+        Item::Make => opt_row(ui, cat.tr("filter.camera"), &mut f.make, m.width.get()),
+        Item::Model => opt_row(ui, cat.tr("form.model"), &mut f.model, m.width.get()),
+        Item::Lens => opt_row(ui, cat.tr("form.lens"), &mut f.lens, m.width.get()),
+        Item::Rating => number_combo(
+            ui,
+            cat,
+            cat.tr("form.rating"),
+            "min_rating",
+            &mut f.min_rating,
+            1..=5,
+            |n| format!("{n}+"),
+        ),
+        Item::MarkStars => number_combo(
+            ui,
+            cat,
+            cat.tr("form.mark_stars"),
+            "min_mark_stars",
+            &mut f.min_mark_stars,
+            1..=5,
+            |n| format!("{n}+"),
+        ),
+        Item::Urgency => number_combo(
+            ui,
+            cat,
+            cat.tr("form.urgency_max"),
+            "max_urgency",
+            &mut f.max_urgency,
+            1..=8,
+            |n| format!("≤ {n}"),
+        ),
+        Item::MarkColor => {
+            let label = ui.label(cat.tr("form.mark_color"));
+            egui::ComboBox::from_id_salt("mark_color")
+                .selected_text(
+                    f.mark_color
+                        .map_or_else(|| cat.tr("filter.any"), |c| cat.tr(color_key(c))),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut f.mark_color, None, cat.tr("filter.any"));
+                    for c in MarkColor::ALL {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                            super::marks::paint_color_dot(ui.painter(), rect.center(), 5.5, c);
+                            ui.selectable_value(&mut f.mark_color, Some(c), cat.tr(color_key(c)));
+                        });
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            ui.end_row();
+        }
+        Item::IptcCreated => {
+            ui.label(cat.tr("form.iptc_created"));
+            ui.vertical(|ui| {
+                date_field(
+                    ui,
+                    cat.tr("filter.date_from"),
+                    "iptc_created_from",
+                    &mut f.iptc_created_from,
+                );
+                date_field(ui, cat.tr("filter.date_to"), "iptc_created_to", &mut f.iptc_created_to);
+            });
+            ui.end_row();
+        }
+        Item::Gps => gps_rows(f, cat, m, ui),
+        Item::OnlyErrors => {
+            ui.label("");
+            ui.checkbox(&mut f.only_errors, cat.tr("form.only_errors"));
+            ui.end_row();
+        }
+        Item::Sort => {
+            let label = ui.label(cat.tr("form.sort"));
+            ui.horizontal(|ui| {
+                combo(
+                    ui,
+                    ("sort_field", label.id),
+                    cat,
+                    &mut f.sort,
+                    &[
+                        SortField::TakenAt,
+                        SortField::Name,
+                        SortField::Size,
+                        SortField::Make,
+                        SortField::IndexedAt,
+                    ],
+                    sort_key,
+                );
+                ui.checkbox(&mut f.sort_desc, cat.tr("form.sort_desc"));
+            });
+            ui.end_row();
+        }
+    }
+}
 
-        ui.label("");
-        ui.checkbox(&mut f.only_errors, cat.tr("form.only_errors"));
-        ui.end_row();
-
-        let label = ui.label(cat.tr("form.sort"));
-        ui.horizontal(|ui| {
-            combo(
+/// The GPS mode and, for a radius or a box, its position fields.
+fn gps_rows(f: &mut SearchForm, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
+    let label = ui.label(cat.tr("form.gps"));
+    combo(
+        ui,
+        ("gps_mode", label.id),
+        cat,
+        &mut f.gps_mode,
+        &[
+            GpsMode::Any,
+            GpsMode::Has,
+            GpsMode::Missing,
+            GpsMode::Radius,
+            GpsMode::BBox,
+        ],
+        gps_key,
+    );
+    ui.end_row();
+    match f.gps_mode {
+        GpsMode::Radius => {
+            m.text_row(ui, cat.tr("form.lat"), &mut f.lat, Field::Lat);
+            m.text_row(ui, cat.tr("form.lon"), &mut f.lon, Field::Lon);
+            m.text_row(ui, cat.tr("form.radius_km"), &mut f.radius_km, Field::RadiusKm);
+        }
+        GpsMode::BBox => {
+            m.range_row(
                 ui,
-                ("sort_field", label.id),
-                cat,
-                &mut f.sort,
-                &[
-                    SortField::TakenAt,
-                    SortField::Name,
-                    SortField::Size,
-                    SortField::Make,
-                    SortField::IndexedAt,
-                ],
-                sort_key,
+                cat.tr("form.box_lat"),
+                (&mut f.bbox_min_lat, Field::BoxMinLat),
+                (&mut f.bbox_max_lat, Field::BoxMaxLat),
             );
-            ui.checkbox(&mut f.sort_desc, cat.tr("form.sort_desc"));
-        });
-        ui.end_row();
-    });
+            m.range_row(
+                ui,
+                cat.tr("form.box_lon"),
+                (&mut f.bbox_min_lon, Field::BoxMinLon),
+                (&mut f.bbox_max_lon, Field::BoxMaxLon),
+            );
+        }
+        _ => {}
+    }
 }
 
 fn tag_rows(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
@@ -659,5 +873,89 @@ fn tag_rows(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
             op: TagOp::Contains,
             value: String::new(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counters_count_shared_fields_in_every_tab_and_ranges_twice() {
+        let mut f = SearchForm::default();
+        for tab in FormTab::ALL {
+            assert_eq!(active_count(tab, &f), 0, "{tab:?}");
+        }
+        f.city = "Berlin".into();
+        assert_eq!(active_count(FormTab::General, &f), 1);
+        assert_eq!(active_count(FormTab::Location, &f), 1);
+        assert_eq!(active_count(FormTab::Content, &f), 0);
+        f.iso_min = "100".into();
+        f.iso_max = "800".into();
+        f.make = Some("Canon".into());
+        assert_eq!(
+            active_count(FormTab::Technical, &f),
+            3,
+            "min and max count apart, the camera too"
+        );
+        assert_eq!(
+            active_count(FormTab::General, &f),
+            2,
+            "the camera is in General as well"
+        );
+        f.sort_desc = true;
+        assert_eq!(active_count(FormTab::File, &f), 0, "the sort is no filter");
+        f.tags.push(TagRow {
+            ns: TagNs::Exif,
+            key: "Make".into(),
+            op: TagOp::Exists,
+            value: String::new(),
+        });
+        assert_eq!(active_count(FormTab::Tags, &f), 1);
+    }
+
+    #[test]
+    fn errors_mark_the_tabs_that_show_the_field() {
+        let mut f = SearchForm::default();
+        f.tags.push(TagRow {
+            ns: TagNs::Exif,
+            key: String::new(),
+            op: TagOp::Eq,
+            value: String::new(),
+        });
+        let marked = |field: Field| -> Vec<FormTab> {
+            let errors = [FormError {
+                field,
+                key: "form.err.number",
+            }];
+            FormTab::ALL
+                .into_iter()
+                .filter(|t| tab_error(*t, &f, &errors).is_some())
+                .collect()
+        };
+        assert_eq!(marked(Field::IsoMax), [FormTab::Technical]);
+        assert_eq!(marked(Field::RadiusKm), [FormTab::Technical]);
+        assert_eq!(marked(Field::City), [FormTab::General, FormTab::Location]);
+        assert_eq!(marked(Field::Tag(0)), [FormTab::Tags]);
+        assert_eq!(marked(Field::TakenTo), [FormTab::General]);
+    }
+
+    #[test]
+    fn every_item_has_its_field() {
+        let mut f = SearchForm::default();
+        for tab in FormTab::ALL {
+            for item in tab_items(tab) {
+                match *item {
+                    Item::Text(field) | Item::Narrow(field) | Item::Wide(field) | Item::Lines(field) => {
+                        assert!(text_of(&mut f, field).is_some(), "{field:?}")
+                    }
+                    Item::Range(min) => {
+                        assert!(range_of(&mut f, min).is_some(), "{min:?}");
+                        assert_ne!(range_max(min), min);
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 }

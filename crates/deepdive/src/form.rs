@@ -161,6 +161,112 @@ pub enum FormValue {
     Tag(usize),
 }
 
+impl From<Field> for FormValue {
+    /// The value an input field edits (the position fields of the radius and the box belong to the GPS filter).
+    fn from(field: Field) -> FormValue {
+        match field {
+            Field::Text => FormValue::Text,
+            Field::TakenFrom => FormValue::TakenFrom,
+            Field::TakenTo => FormValue::TakenTo,
+            Field::IsoMin => FormValue::IsoMin,
+            Field::IsoMax => FormValue::IsoMax,
+            Field::FNumberMin => FormValue::FNumberMin,
+            Field::FNumberMax => FormValue::FNumberMax,
+            Field::ExposureMin => FormValue::ExposureMin,
+            Field::ExposureMax => FormValue::ExposureMax,
+            Field::FocalMin => FormValue::FocalMin,
+            Field::FocalMax => FormValue::FocalMax,
+            Field::SizeMbMin => FormValue::SizeMbMin,
+            Field::SizeMbMax => FormValue::SizeMbMax,
+            Field::MinMegapixels => FormValue::MinMegapixels,
+            Field::DurationMin => FormValue::DurationMin,
+            Field::DurationMax => FormValue::DurationMax,
+            Field::Lat
+            | Field::Lon
+            | Field::RadiusKm
+            | Field::BoxMinLat
+            | Field::BoxMinLon
+            | Field::BoxMaxLat
+            | Field::BoxMaxLon => FormValue::Gps,
+            Field::Persons => FormValue::Persons,
+            Field::Event => FormValue::Event,
+            Field::Category => FormValue::Category,
+            Field::Sublocation => FormValue::Sublocation,
+            Field::City => FormValue::City,
+            Field::Region => FormValue::Region,
+            Field::Country => FormValue::Country,
+            Field::Creator => FormValue::Creator,
+            Field::Credit => FormValue::Credit,
+            Field::Caption => FormValue::Caption,
+            Field::JobId => FormValue::JobId,
+            Field::PathContains => FormValue::PathContains,
+            Field::Title => FormValue::Title,
+            Field::Headline => FormValue::Headline,
+            Field::Copyright => FormValue::Copyright,
+            Field::CreatorTitle => FormValue::CreatorTitle,
+            Field::Instructions => FormValue::Instructions,
+            Field::CountryCode => FormValue::CountryCode,
+            Field::SupplementalCategory => FormValue::SupplementalCategory,
+            Field::DescriptionWriter => FormValue::DescriptionWriter,
+            Field::UsageTerms => FormValue::UsageTerms,
+            Field::CopyrightOwner => FormValue::CopyrightOwner,
+            Field::CreatorContact => FormValue::CreatorContact,
+            Field::Genre => FormValue::Genre,
+            Field::SceneCodes => FormValue::SceneCodes,
+            Field::SubjectCodes => FormValue::SubjectCodes,
+            Field::Organisations => FormValue::Organisations,
+            Field::LocationShown => FormValue::LocationShown,
+            Field::LocationCreated => FormValue::LocationCreated,
+            Field::DigitalSourceType => FormValue::DigitalSourceType,
+            Field::ModelRelease => FormValue::ModelRelease,
+            Field::PropertyRelease => FormValue::PropertyRelease,
+            Field::MaxUrgency => FormValue::MaxUrgency,
+            Field::IptcCreatedFrom => FormValue::IptcCreatedFrom,
+            Field::IptcCreatedTo => FormValue::IptcCreatedTo,
+            Field::HideRaw => FormValue::HideRaw,
+            Field::Tag(i) => FormValue::Tag(i),
+        }
+    }
+}
+
+/// The tabs of the search form, in their order. Which fields each one shows is the form's business (`ui::filters`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FormTab {
+    #[default]
+    General,
+    Content,
+    Location,
+    Rights,
+    Technical,
+    File,
+    Tags,
+}
+
+impl FormTab {
+    pub const ALL: [FormTab; 7] = [
+        FormTab::General,
+        FormTab::Content,
+        FormTab::Location,
+        FormTab::Rights,
+        FormTab::Technical,
+        FormTab::File,
+        FormTab::Tags,
+    ];
+
+    /// Catalog key of the tab's name.
+    pub fn key(self) -> &'static str {
+        match self {
+            FormTab::General => "form.tab.general",
+            FormTab::Content => "form.tab.content",
+            FormTab::Location => "form.tab.location",
+            FormTab::Rights => "form.tab.rights",
+            FormTab::Technical => "form.tab.technical",
+            FormTab::File => "form.tab.file",
+            FormTab::Tags => "form.tab.tags",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FormError {
     pub field: Field,

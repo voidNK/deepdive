@@ -52,17 +52,18 @@ fn wait_ms(h: &mut Harness<'static, App>, ms: u64) {
     }
 }
 
+/// The (first) text field named `label`, one line or several.
+fn text_field<'h>(h: &'h Harness<'static, App>, label: &'h str) -> egui_kittest::Node<'h> {
+    h.get_all_by_label(label)
+        .find(|n| matches!(n.accesskit_node().role(), Role::TextInput | Role::MultilineTextInput))
+        .unwrap_or_else(|| panic!("no text field {label}"))
+}
+
 /// Focuses the (first) text field named `label` and types `text` into it.
 fn type_into(h: &mut Harness<'static, App>, label: &str, text: &str) {
-    h.get_all_by_role_and_label(Role::TextInput, label)
-        .next()
-        .unwrap()
-        .focus();
+    text_field(h, label).focus();
     h.run();
-    h.get_all_by_role_and_label(Role::TextInput, label)
-        .next()
-        .unwrap()
-        .type_text(text);
+    text_field(h, label).type_text(text);
     h.run();
 }
 
@@ -234,6 +235,8 @@ fn invalid_filter_shows_error_and_keeps_results() {
     seed(&mut h, &dir);
 
     h.get_by_label("+ more filters …").click();
+    h.run();
+    h.get_by_label("Technical").click();
     h.run();
     type_into(&mut h, "ISO", "abc");
     wait_ms(&mut h, 600);
@@ -3417,6 +3420,8 @@ fn details_show_the_new_iptc_fields_and_the_form_finds_them() {
     ready(&mut h);
     h.get_by_label("+ more filters …").click();
     h.run();
+    h.get_by_label("Creator & rights").click();
+    h.run();
     type_into(&mut h, "Usage terms", "editorial");
     step_until(&mut h, "the filtered hits", |h| {
         let r = &h.state().lib.results;
@@ -3429,4 +3434,166 @@ fn details_show_the_new_iptc_fields_and_the_form_finds_them() {
         h.query_all_by_label("Licensed for editorial use only").next().is_some(),
         "the value"
     );
+}
+
+// ---- the search form: tabs, counters, columns ------------------------------------------------------------------
+
+const TABS: [&str; 7] = [
+    "General",
+    "Content",
+    "Location",
+    "Creator & rights",
+    "Technical",
+    "File",
+    "Tags",
+];
+
+/// The library with the three sample files and the search form open.
+fn open_form(h: &mut Harness<'static, App>, dir: &Path) {
+    seed(h, dir);
+    h.get_by_label("+ more filters …").click();
+    h.run();
+}
+
+#[test]
+fn form_has_tabs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    open_form(&mut h, &dir);
+    for tab in TABS {
+        assert!(h.query_by_label(tab).is_some(), "tab {tab}");
+    }
+    // the general tab is the first one shown: it has the free text, the place and the marks, not the technical fields
+    assert!(h.query_by_role_and_label(Role::TextInput, "Text").is_some());
+    assert!(h.query_by_role_and_label(Role::TextInput, "City").is_some());
+    assert!(h.query_by_role_and_label(Role::TextInput, "ISO").is_none());
+    h.get_by_label("Technical").click();
+    h.run();
+    assert!(h.query_all_by_role_and_label(Role::TextInput, "ISO").next().is_some());
+    assert!(h.query_by_role_and_label(Role::TextInput, "City").is_none());
+}
+
+#[test]
+fn tab_counter_counts_active_filters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    open_form(&mut h, &dir);
+    type_into(&mut h, "City", "Berlin");
+    assert!(h.query_by_label("General (1)").is_some(), "the city counts in General");
+    assert!(h.query_by_label("Location (1)").is_some(), "and in Location");
+    assert!(
+        h.query_by_label("Content").is_some(),
+        "no number without active filters"
+    );
+    assert!(h.query_by_label("Technical").is_some());
+}
+
+#[test]
+fn shared_field_shows_same_value() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    open_form(&mut h, &dir);
+    type_into(&mut h, "City", "Berlin");
+    h.get_by_label("Location (1)").click();
+    h.run();
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, "Region").is_some(),
+        "the location tab is shown"
+    );
+    assert!(h.query_by_role_and_label(Role::TextInput, "Text").is_none());
+    let city = h.get_by_role_and_label(Role::TextInput, "City");
+    assert_eq!(city.value().as_deref(), Some("Berlin"));
+}
+
+#[test]
+fn description_is_multiline_and_wide() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    open_form(&mut h, &dir);
+    h.get_by_label("Content").click();
+    h.run();
+    let field = text_field(&h, "Caption contains").rect();
+    let line = h.get_by_role_and_label(Role::Label, "Caption contains").rect().height();
+    assert!(
+        field.height() >= 2.5 * line,
+        "three lines: field {} high, a line {line}",
+        field.height()
+    );
+    // the results column: from the left of its heading to the left of the details heading
+    let area = h.get_by_label(RIGHT).rect().left() - h.get_by_label(CENTER).rect().left();
+    assert!(
+        field.width() >= 0.8 * area,
+        "full width: field {} wide, column {area}",
+        field.width()
+    );
+}
+
+#[test]
+fn fields_flow_into_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_width(tmp.path(), 1600.0);
+    h.state_mut().set_folder_picker(Arc::new(FixedPicker::folder(&dir)));
+    ready(&mut h);
+    open_form(&mut h, &dir);
+    h.get_by_label("Technical").click();
+    h.run();
+    let rects: Vec<eframe::egui::Rect> = h.get_all_by_role(Role::TextInput).map(|n| n.rect()).collect();
+    let side_by_side = rects.iter().enumerate().any(|(i, a)| {
+        rects[i + 1..]
+            .iter()
+            .any(|b| (a.top() - b.top()).abs() < 2.0 && (a.left() - b.left()).abs() > 150.0)
+    });
+    // the min / max fields of one range sit side by side too, but less than 150 points apart
+    assert!(side_by_side, "two fields in one row: {rects:?}");
+}
+
+#[test]
+fn tab_with_error_is_marked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    open_form(&mut h, &dir);
+    h.get_by_label("Technical").click();
+    h.run();
+    type_into(&mut h, "ISO", "abc");
+    wait_ms(&mut h, 600);
+    assert!(h.state().lib.errors().iter().any(|e| e.field == Field::IsoMin));
+    h.get_by_label("General").click();
+    h.run();
+    assert!(
+        h.get_by_label("Save as …").accesskit_node().is_disabled(),
+        "saving stays blocked"
+    );
+    assert!(
+        h.state().lib.errors().iter().any(|e| e.field == Field::IsoMin),
+        "the error stays"
+    );
+    // the technical tab names the error when the pointer rests on it
+    h.get_by_label("Technical (1)").hover();
+    wait_ms(&mut h, 800);
+    assert!(
+        h.query_all_by_label("Not a valid number").next().is_some(),
+        "the tab tells what is wrong"
+    );
+}
+
+#[test]
+fn form_remembers_the_tab() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    open_form(&mut h, &dir);
+    h.get_by_label("Technical").click();
+    h.run();
+    h.get_by_label("Hide filters").click();
+    h.run();
+    assert!(h.query_by_label("Technical").is_none(), "the form is closed");
+    h.get_by_label("+ more filters …").click();
+    h.run();
+    assert!(h.query_all_by_role_and_label(Role::TextInput, "ISO").next().is_some());
 }

@@ -72,15 +72,17 @@ fn select_rich_file(app: &mut App) {
     app.raw_open = true;
 }
 
-/// Opens the large search form with a few fields filled in.
+/// Opens the large search form on the technical tab with a few fields filled in (the tabs show their counters).
 fn open_filters(app: &mut App) {
     app.view = View::Grid;
     app.lib.show_more_filters = true;
+    app.lib.form_tab = crate::form::FormTab::Technical;
     let form = &mut app.lib.form;
     form.iso_min = "400".into();
     form.focal_min = "24".into();
     form.f_max = "4".into();
     form.taken_from = chrono::NaiveDate::from_ymd_opt(2021, 1, 1);
+    form.make = Some("Canon".into());
 }
 
 /// Shows the first photo in the lightbox (the demo has no full-size images: its thumbnail and the hint), marked with
@@ -107,6 +109,7 @@ fn reset(app: &mut App) {
     app.lib.selected = None;
     app.lib.close_lightbox();
     app.lib.show_more_filters = false;
+    app.lib.form_tab = crate::form::FormTab::General;
     app.lib.reset_form();
     app.raw_open = false;
 }
