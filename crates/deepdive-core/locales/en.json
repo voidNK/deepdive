@@ -529,5 +529,21 @@
   "edit.err.extended_xmp": "The file has extended XMP, which deepdive cannot edit. Nothing was saved.",
   "edit.err.invalid": "Invalid value. Nothing was saved.",
   "edit.err.io": "The file could not be written. Nothing was changed.",
-  "edit.err.written_not_reread": "The file was saved, but could not be read again. The index will be updated at the next index run."
+  "edit.err.written_not_reread": "The file was saved, but could not be read again. The index will be updated at the next index run.",
+  "results.selected": "{count} selected",
+  "edit.already_open": "Another edit window is open",
+  "edit.batch_button": "Edit {count} files",
+  "edit.batch_title": "Edit IPTC – {count} files",
+  "edit.choice.unchanged": "unchanged",
+  "edit.choice.set": "set to …",
+  "edit.choice.clear": "clear",
+  "edit.list_add": "{field}: add",
+  "edit.list_remove": "{field}: remove",
+  "edit.apply": "Apply",
+  "edit.batch_skipped": "{count} of the selected files are skipped (not JPEG or folder offline).",
+  "edit.confirm": "Change {count} files? ({skipped} of them skipped: not JPEG / offline)",
+  "edit.progress": "{done} of {total}",
+  "edit.stopping": "Stopping after the current file …",
+  "edit.summary": "{changed} changed, {skipped} skipped, {failed} failed",
+  "edit.batch_not_reread": "{count} of them were saved but could not be read again. The index will be updated at the next index run."
 }

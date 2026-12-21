@@ -1,11 +1,13 @@
 //! The application state and the eframe glue.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use deepdive_core::config::{Config, ThemeChoice};
+use deepdive_core::edit::{EditError, is_jpeg_name};
 use deepdive_core::i18n::{self, Catalog, Lang};
 use deepdive_core::model::RootId;
 use deepdive_core::store::Store;
@@ -14,6 +16,7 @@ use eframe::egui;
 use crate::actions::{Actions, Launcher, SystemLauncher, UrlOpener, can_open, full_path};
 use crate::cli::Args;
 use crate::dirs::Dirs;
+use crate::editing::batch::BatchItem;
 use crate::editing::{Availability, Editing, Editor, Event, FileWriter, Writer, availability, error_text};
 use crate::engine::Engine;
 use crate::form::similar;
@@ -1083,6 +1086,7 @@ impl App {
             &detail.rel_path,
             reachable,
             self.lib.hold_writes,
+            self.editing.is_open(),
             check,
             checking,
         ))
@@ -1104,19 +1108,83 @@ impl App {
     /// "Save" in the editor: writes the changed fields, never in demo mode, outside edit mode or while the index is
     /// being moved.
     pub(crate) fn save_edit(&mut self) {
-        if self.cfg.edit_mode && !self.is_demo() && !self.lib.hold_writes {
+        if self.may_write() {
             self.editing.save();
         }
     }
 
+    /// Files may be written now: edit mode on, not the demo, the index not being moved.
+    fn may_write(&self) -> bool {
+        self.cfg.edit_mode && !self.is_demo() && !self.lib.hold_writes
+    }
+
+    /// The button "Edit N files": `None` while edit mode is off or fewer than two files are selected; else whether
+    /// it can be used now (never in the demo, not while the index is moved or an edit window is open).
+    pub(crate) fn batch_availability(&self) -> Option<Availability> {
+        if !self.cfg.edit_mode || self.lib.selection_len() < 2 {
+            return None;
+        }
+        Some(if self.is_demo() {
+            Availability::Disabled("demo.data_hint")
+        } else if self.lib.hold_writes {
+            Availability::Disabled("edit.moving")
+        } else if self.editing.is_open() {
+            Availability::Disabled("edit.already_open")
+        } else {
+            Availability::Ready
+        })
+    }
+
+    /// "Edit N files": opens the window for the selected files. Each one is written where it is, or skipped up
+    /// front when it is not a JPEG or its folder is offline.
+    pub(crate) fn start_batch(&mut self) {
+        if self.batch_availability() != Some(Availability::Ready) {
+            return;
+        }
+        let picked: std::collections::HashSet<_> = self.lib.selected_ids().into_iter().collect();
+        let items = self
+            .lib
+            .results
+            .hits
+            .iter()
+            .filter(|h| picked.contains(&h.id))
+            .map(|hit| {
+                let root = self.lib.root(hit.root_id).filter(|r| can_open(r));
+                let target = if !is_jpeg_name(Path::new(&hit.rel_path)) {
+                    Err(EditError::NotJpeg.key())
+                } else {
+                    root.map(|r| full_path(r, &hit.rel_path)).ok_or("action.offline")
+                };
+                BatchItem {
+                    id: hit.id,
+                    name: hit.name.clone(),
+                    target,
+                }
+            })
+            .collect();
+        self.editing.open_batch(items);
+    }
+
+    /// The question "Change N files?" was answered "yes": the files are written one after the other.
+    pub(crate) fn apply_batch(&mut self) {
+        if !self.may_write() {
+            return;
+        }
+        if let Some(batch) = self.editing.batch.as_mut() {
+            batch.start();
+        }
+    }
+
     /// Takes the answers of the edit thread: opens the editor, sends a written file's new state to the index, or
-    /// says what went wrong.
+    /// says what went wrong. Sends the next file of an edit of several.
     fn poll_editing(&mut self) {
         if !self.cfg.edit_mode {
-            self.editing.close();
+            self.editing.close_all();
         }
         self.editing.forget_check_unless(self.lib.selected);
-        for event in self.editing.poll() {
+        let mut events = self.editing.poll();
+        events.extend(self.editing.pump_batch(self.may_write()));
+        for event in events {
             match event {
                 Event::Editable { id, path } => {
                     let detail = self.lib.detail.as_ref().filter(|d| d.id == id);
@@ -1128,7 +1196,13 @@ impl App {
                         self.editing.editor = Some(Editor::new(path, detail));
                     }
                 }
-                Event::Saved { id, written } => self.lib.save_edited(id, *written),
+                Event::Saved { id, written } => self.lib.save_edited(id, *written, false),
+                Event::BatchSaved { id, written } => self.lib.save_edited(id, *written, true),
+                Event::BatchFinished { changed } => {
+                    if changed > 0 {
+                        self.lib.edits_done();
+                    }
+                }
                 Event::SavedNotReread { .. } => {
                     let text = self.cat.tr("edit.err.written_not_reread").to_string();
                     self.lib.notice(text, true, Instant::now());

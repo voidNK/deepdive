@@ -530,5 +530,21 @@
   "edit.err.extended_xmp": "ファイルに deepdive では変更できない拡張 XMP があります。何も保存されていません。",
   "edit.err.invalid": "無効な値です。何も保存されていません。",
   "edit.err.io": "ファイルを書き込めませんでした。何も変更されていません。",
-  "edit.err.written_not_reread": "ファイルは保存されましたが、再度読み込めませんでした。次回のインデックス作成時にインデックスが更新されます。"
+  "edit.err.written_not_reread": "ファイルは保存されましたが、再度読み込めませんでした。次回のインデックス作成時にインデックスが更新されます。",
+  "results.selected": "{count} 件を選択",
+  "edit.already_open": "変更ウィンドウがすでに開いています",
+  "edit.batch_button": "{count} 件のファイルを変更",
+  "edit.batch_title": "IPTC を変更 – {count} 件のファイル",
+  "edit.choice.unchanged": "変更なし",
+  "edit.choice.set": "次に設定 …",
+  "edit.choice.clear": "クリア",
+  "edit.list_add": "{field}: 追加",
+  "edit.list_remove": "{field}: 削除",
+  "edit.apply": "適用",
+  "edit.batch_skipped": "選択したファイルの {count} 件はスキップされます（JPEG ではない、またはフォルダーにアクセスできません）。",
+  "edit.confirm": "{count} 件のファイルを変更しますか？（{skipped} 件はスキップ: JPEG ではない / オフライン）",
+  "edit.progress": "{done} / {total}",
+  "edit.stopping": "現在のファイルの後で中止します …",
+  "edit.summary": "{changed} 件変更、{skipped} 件スキップ、{failed} 件エラー",
+  "edit.batch_not_reread": "{count} 件は保存されましたが、再度読み込めませんでした。次回のインデックス作成時にインデックスが更新されます。"
 }

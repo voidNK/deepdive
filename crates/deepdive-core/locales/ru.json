@@ -530,5 +530,21 @@
   "edit.err.extended_xmp": "Файл содержит расширенный XMP, который deepdive не может редактировать. Ничего не сохранено.",
   "edit.err.invalid": "Недопустимое значение. Ничего не сохранено.",
   "edit.err.io": "Не удалось записать файл. Ничего не изменено.",
-  "edit.err.written_not_reread": "Файл сохранён, но его не удалось прочитать снова. Индекс обновится при следующей индексации."
+  "edit.err.written_not_reread": "Файл сохранён, но его не удалось прочитать снова. Индекс обновится при следующей индексации.",
+  "results.selected": "Выбрано: {count}",
+  "edit.already_open": "Окно редактирования уже открыто",
+  "edit.batch_button": "Редактировать файлы ({count})",
+  "edit.batch_title": "Редактирование IPTC – файлов: {count}",
+  "edit.choice.unchanged": "без изменений",
+  "edit.choice.set": "установить …",
+  "edit.choice.clear": "очистить",
+  "edit.list_add": "{field}: добавить",
+  "edit.list_remove": "{field}: удалить",
+  "edit.apply": "Применить",
+  "edit.batch_skipped": "Будет пропущено выбранных файлов: {count} (не JPEG или папка недоступна).",
+  "edit.confirm": "Изменить файлы ({count})? (пропущено: {skipped} – не JPEG / недоступны)",
+  "edit.progress": "{done} из {total}",
+  "edit.stopping": "Остановка после текущего файла …",
+  "edit.summary": "изменено: {changed}, пропущено: {skipped}, ошибок: {failed}",
+  "edit.batch_not_reread": "Из них {count} сохранены, но их не удалось прочитать снова. Индекс обновится при следующей индексации."
 }

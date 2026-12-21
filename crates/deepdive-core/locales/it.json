@@ -530,5 +530,21 @@
   "edit.err.extended_xmp": "Il file contiene XMP esteso, che deepdive non può modificare. Non è stato salvato nulla.",
   "edit.err.invalid": "Valore non valido. Non è stato salvato nulla.",
   "edit.err.io": "Impossibile scrivere il file. Non è stato modificato nulla.",
-  "edit.err.written_not_reread": "Il file è stato salvato, ma non è stato possibile rileggerlo. L’indice verrà aggiornato alla prossima indicizzazione."
+  "edit.err.written_not_reread": "Il file è stato salvato, ma non è stato possibile rileggerlo. L’indice verrà aggiornato alla prossima indicizzazione.",
+  "results.selected": "{count} selezionati",
+  "edit.already_open": "È già aperta una finestra di modifica",
+  "edit.batch_button": "Modifica {count} file",
+  "edit.batch_title": "Modifica IPTC – {count} file",
+  "edit.choice.unchanged": "invariato",
+  "edit.choice.set": "imposta a …",
+  "edit.choice.clear": "svuota",
+  "edit.list_add": "{field}: aggiungi",
+  "edit.list_remove": "{field}: rimuovi",
+  "edit.apply": "Applica",
+  "edit.batch_skipped": "{count} dei file selezionati vengono saltati (non JPEG o cartella non raggiungibile).",
+  "edit.confirm": "Modificare {count} file? (di cui {skipped} saltati: non JPEG / offline)",
+  "edit.progress": "{done} di {total}",
+  "edit.stopping": "Interruzione dopo il file corrente …",
+  "edit.summary": "{changed} modificati, {skipped} saltati, {failed} con errore",
+  "edit.batch_not_reread": "{count} di essi sono stati salvati, ma non è stato possibile rileggerli. L’indice verrà aggiornato alla prossima indicizzazione."
 }

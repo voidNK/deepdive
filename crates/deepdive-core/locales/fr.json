@@ -530,5 +530,21 @@
   "edit.err.extended_xmp": "Le fichier contient du XMP étendu que deepdive ne peut pas modifier. Rien n’a été enregistré.",
   "edit.err.invalid": "Valeur non valide. Rien n’a été enregistré.",
   "edit.err.io": "Le fichier n’a pas pu être écrit. Rien n’a été modifié.",
-  "edit.err.written_not_reread": "Le fichier a été enregistré, mais n’a pas pu être relu. L’index sera mis à jour lors de la prochaine indexation."
+  "edit.err.written_not_reread": "Le fichier a été enregistré, mais n’a pas pu être relu. L’index sera mis à jour lors de la prochaine indexation.",
+  "results.selected": "{count} sélectionnés",
+  "edit.already_open": "Une fenêtre de modification est déjà ouverte",
+  "edit.batch_button": "Modifier {count} fichiers",
+  "edit.batch_title": "Modifier l’IPTC – {count} fichiers",
+  "edit.choice.unchanged": "inchangé",
+  "edit.choice.set": "définir sur …",
+  "edit.choice.clear": "vider",
+  "edit.list_add": "{field} : ajouter",
+  "edit.list_remove": "{field} : retirer",
+  "edit.apply": "Appliquer",
+  "edit.batch_skipped": "{count} des fichiers sélectionnés sont ignorés (pas JPEG ou dossier hors ligne).",
+  "edit.confirm": "Modifier {count} fichiers ? (dont {skipped} ignorés : pas JPEG / hors ligne)",
+  "edit.progress": "{done} sur {total}",
+  "edit.stopping": "Arrêt après le fichier en cours …",
+  "edit.summary": "{changed} modifiés, {skipped} ignorés, {failed} en erreur",
+  "edit.batch_not_reread": "{count} d’entre eux ont été enregistrés, mais n’ont pas pu être relus. L’index sera mis à jour lors de la prochaine indexation."
 }

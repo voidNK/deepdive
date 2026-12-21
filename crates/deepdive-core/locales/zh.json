@@ -530,5 +530,21 @@
   "edit.err.extended_xmp": "文件包含 deepdive 无法修改的扩展 XMP。未保存任何内容。",
   "edit.err.invalid": "无效的值。未保存任何内容。",
   "edit.err.io": "无法写入文件。未更改任何内容。",
-  "edit.err.written_not_reread": "文件已保存，但无法再次读取。下次建立索引时将更新索引。"
+  "edit.err.written_not_reread": "文件已保存，但无法再次读取。下次建立索引时将更新索引。",
+  "results.selected": "已选择 {count} 个",
+  "edit.already_open": "已有一个修改正在进行",
+  "edit.batch_button": "修改 {count} 个文件",
+  "edit.batch_title": "修改 IPTC – {count} 个文件",
+  "edit.choice.unchanged": "不更改",
+  "edit.choice.set": "设置为 …",
+  "edit.choice.clear": "清除",
+  "edit.list_add": "{field}：添加",
+  "edit.list_remove": "{field}：删除",
+  "edit.apply": "应用",
+  "edit.batch_skipped": "所选文件中有 {count} 个将被略过（不是 JPEG 或文件夹无法访问）。",
+  "edit.confirm": "修改 {count} 个文件？（其中 {skipped} 个略过：不是 JPEG / 离线）",
+  "edit.progress": "{done} / {total}",
+  "edit.stopping": "将在当前文件后中止 …",
+  "edit.summary": "{changed} 个已更改，{skipped} 个已略过，{failed} 个出错",
+  "edit.batch_not_reread": "其中 {count} 个已保存，但无法再次读取。下次建立索引时将更新索引。"
 }

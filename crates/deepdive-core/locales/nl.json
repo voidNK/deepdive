@@ -530,5 +530,21 @@
   "edit.err.extended_xmp": "Het bestand bevat uitgebreide XMP die deepdive niet kan bewerken. Er is niets opgeslagen.",
   "edit.err.invalid": "Ongeldige waarde. Er is niets opgeslagen.",
   "edit.err.io": "Het bestand kon niet worden geschreven. Er is niets gewijzigd.",
-  "edit.err.written_not_reread": "Het bestand is opgeslagen, maar kon niet opnieuw worden gelezen. De index wordt bij de volgende indexering bijgewerkt."
+  "edit.err.written_not_reread": "Het bestand is opgeslagen, maar kon niet opnieuw worden gelezen. De index wordt bij de volgende indexering bijgewerkt.",
+  "results.selected": "{count} geselecteerd",
+  "edit.already_open": "Er is al een bewerkingsvenster open",
+  "edit.batch_button": "{count} bestanden bewerken",
+  "edit.batch_title": "IPTC bewerken – {count} bestanden",
+  "edit.choice.unchanged": "ongewijzigd",
+  "edit.choice.set": "instellen op …",
+  "edit.choice.clear": "leegmaken",
+  "edit.list_add": "{field}: toevoegen",
+  "edit.list_remove": "{field}: verwijderen",
+  "edit.apply": "Toepassen",
+  "edit.batch_skipped": "{count} van de geselecteerde bestanden worden overgeslagen (geen JPEG of map offline).",
+  "edit.confirm": "{count} bestanden wijzigen? (waarvan {skipped} overgeslagen: geen JPEG / offline)",
+  "edit.progress": "{done} van {total}",
+  "edit.stopping": "Stopt na het huidige bestand …",
+  "edit.summary": "{changed} gewijzigd, {skipped} overgeslagen, {failed} mislukt",
+  "edit.batch_not_reread": "Daarvan zijn er {count} opgeslagen, maar konden niet opnieuw worden gelezen. De index wordt bij de volgende indexering bijgewerkt."
 }

@@ -529,5 +529,21 @@
   "edit.err.extended_xmp": "Die Datei enthält erweitertes XMP, das deepdive nicht bearbeiten kann. Nichts wurde gespeichert.",
   "edit.err.invalid": "Ungültiger Wert. Nichts wurde gespeichert.",
   "edit.err.io": "Die Datei konnte nicht geschrieben werden. Nichts wurde geändert.",
-  "edit.err.written_not_reread": "Die Datei wurde gespeichert, konnte aber nicht erneut gelesen werden. Der Index wird beim nächsten Indexlauf aktualisiert."
+  "edit.err.written_not_reread": "Die Datei wurde gespeichert, konnte aber nicht erneut gelesen werden. Der Index wird beim nächsten Indexlauf aktualisiert.",
+  "results.selected": "{count} ausgewählt",
+  "edit.already_open": "Ein Bearbeiten-Fenster ist bereits offen",
+  "edit.batch_button": "{count} Dateien bearbeiten",
+  "edit.batch_title": "IPTC bearbeiten – {count} Dateien",
+  "edit.choice.unchanged": "unverändert",
+  "edit.choice.set": "setzen auf …",
+  "edit.choice.clear": "leeren",
+  "edit.list_add": "{field}: hinzufügen",
+  "edit.list_remove": "{field}: entfernen",
+  "edit.apply": "Anwenden",
+  "edit.batch_skipped": "{count} der ausgewählten Dateien werden übersprungen (kein JPEG oder Ordner offline).",
+  "edit.confirm": "{count} Dateien ändern? (davon {skipped} übersprungen: kein JPEG / offline)",
+  "edit.progress": "{done} von {total}",
+  "edit.stopping": "Wird nach der laufenden Datei abgebrochen …",
+  "edit.summary": "{changed} geändert, {skipped} übersprungen, {failed} Fehler",
+  "edit.batch_not_reread": "Davon wurden {count} gespeichert, ließen sich aber nicht erneut lesen. Der Index wird beim nächsten Indexlauf aktualisiert."
 }

@@ -11,7 +11,7 @@ use super::filters::{combo, sort_key};
 use super::marks;
 use crate::app::{App, View};
 use crate::gallery::{Gallery, Thumb};
-use crate::library::{Dialog, Library};
+use crate::library::{Click, Dialog, Library};
 use crate::results::{Step, TILE_MAX, TILE_MIN, clamp_tile, group_thousands, move_selection};
 use crate::theme;
 
@@ -59,6 +59,11 @@ fn head(app: &mut App, ui: &mut Ui, cat: &Catalog) -> bool {
             None => cat.tr("results.searching").to_string(),
         };
         ui.label(text);
+        let picked = app.lib.selection_len();
+        if picked >= 2 {
+            let n = group_thousands(picked as u64, cat.tr("num.thousands_sep"));
+            ui.strong(cat.trf("results.selected", &[("count", &n)]));
+        }
         ui.add_space(12.0);
         let label = ui.label(cat.tr("form.sort"));
         let form = &mut app.lib.form;
@@ -152,8 +157,33 @@ fn arrow_keys(ui: &Ui, lib: &mut Library, cols: usize) {
     let hits = &lib.results.hits;
     let current = lib.selected.and_then(|id| lib.results.index_of(id));
     if let Some(next) = move_selection(current, step, cols, hits.len()) {
-        lib.selected = Some(hits[next].id);
+        lib.select_one(hits[next].id);
         lib.scroll_to = Some(next);
+    }
+}
+
+/// Ctrl+A selects every loaded hit, Esc goes back to the current file alone; not while a text field has the
+/// keyboard, the lightbox or an edit window is open (they take Esc themselves) or a dialog asks something.
+fn selection_keys(ui: &Ui, lib: &mut Library) {
+    if lib.lightbox.is_some() || lib.editor_open || lib.dialog.is_some() || ui.ctx().text_edit_focused() {
+        return;
+    }
+    if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+        lib.select_all();
+    }
+    if lib.selection_len() >= 2 && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        lib.clear_selection();
+    }
+}
+
+/// How a click picks hits: Ctrl (Cmd on macOS) adds or removes one, Shift selects a range, else only the clicked.
+fn click_kind(modifiers: Modifiers) -> Click {
+    if modifiers.shift {
+        Click::Range { add: modifiers.command }
+    } else if modifiers.command {
+        Click::Toggle
+    } else {
+        Click::Plain
     }
 }
 
@@ -162,12 +192,12 @@ pub(super) fn short_date(taken_at: &str) -> String {
     taken_at.replace('T', " ").chars().take(16).collect()
 }
 
-fn select(lib: &mut Library, id: FileId, response: &Response) {
-    if response.clicked() || response.double_clicked() {
-        lib.selected = Some(id);
-    }
+fn select(lib: &mut Library, id: FileId, response: &Response, modifiers: Modifiers) {
     if response.double_clicked() {
+        lib.click(id, Click::Plain);
         lib.open_lightbox(id);
+    } else if response.clicked() {
+        lib.click(id, click_kind(modifiers));
     }
 }
 
@@ -182,6 +212,8 @@ fn grid(ui: &mut Ui, lib: &mut Library, gallery: &mut Gallery, tile: f32) {
     let len = lib.results.hits.len();
     let rows = len.div_ceil(cols);
     arrow_keys(ui, lib, cols);
+    selection_keys(ui, lib);
+    let modifiers = ui.input(|i| i.modifiers);
 
     let mut area = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]);
     let mut reveal = None;
@@ -201,12 +233,12 @@ fn grid(ui: &mut Ui, lib: &mut Library, gallery: &mut Gallery, tile: f32) {
                     let hit = &lib.results.hits[idx];
                     let id = hit.id;
                     let thumb = gallery.thumb(hit);
-                    let selected = lib.selected == Some(hit.id);
+                    let selected = lib.is_selected(hit.id);
                     let response = tile_widget(ui, hit, &thumb, tile, caption_h, selected, highlight);
                     if reveal == Some(idx) {
                         ui.scroll_to_rect(response.rect, None);
                     }
-                    select(lib, id, &response);
+                    select(lib, id, &response, modifiers);
                 }
             });
         }
@@ -358,6 +390,8 @@ pub(super) fn placeholder(painter: &egui::Painter, rect: Rect, kind: FileKind, c
 
 fn list(ui: &mut Ui, lib: &mut Library, cat: &Catalog) {
     arrow_keys(ui, lib, 1);
+    selection_keys(ui, lib);
+    let modifiers = ui.input(|i| i.modifiers);
     let row_h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
     let len = lib.results.hits.len();
     let mut table = TableBuilder::new(ui)
@@ -379,7 +413,6 @@ fn list(ui: &mut Ui, lib: &mut Library, cat: &Catalog) {
     let (sort, desc) = (lib.form.sort, lib.form.sort_desc);
     let (mut first_seen, mut end_seen) = (usize::MAX, 0);
     let mut last_seen = 0;
-    let highlight_rows = lib.selected;
     let mut chosen: Vec<(Hit, bool)> = Vec::new();
     table
         .header(row_h, |mut header| {
@@ -410,7 +443,7 @@ fn list(ui: &mut Ui, lib: &mut Library, cat: &Catalog) {
                 first_seen = first_seen.min(idx);
                 end_seen = end_seen.max(idx + 1);
                 let hit = &lib.results.hits[idx];
-                row.set_selected(highlight_rows == Some(hit.id));
+                row.set_selected(lib.is_selected(hit.id));
                 let date = hit.taken_at.as_deref().map(short_date);
                 let camera = super::details::camera(hit.make.clone(), hit.model.clone()).unwrap_or_default();
                 let kind = match hit.kind {
@@ -444,9 +477,10 @@ fn list(ui: &mut Ui, lib: &mut Library, cat: &Catalog) {
         });
     for (hit, double) in chosen {
         if double {
+            lib.click(hit.id, Click::Plain);
             lib.open_lightbox(hit.id);
         } else {
-            lib.selected = Some(hit.id);
+            lib.click(hit.id, click_kind(modifiers));
         }
     }
     if let Some(f) = sort_click {

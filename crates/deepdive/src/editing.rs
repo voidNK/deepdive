@@ -1,13 +1,18 @@
 //! The IPTC edit mode (opt-in, JPEG only): the state of the editor window and the worker thread that checks and
 //! writes files. Writing is the one place where deepdive changes media files, and only after "Save". Nothing in here
-//! draws (`ui::edit` does); the worker runs the file I/O off the UI thread, one job after the other.
+//! draws (`ui::edit` does); the worker runs the file I/O off the UI thread, one job after the other. Editing several
+//! files at once lives in [`batch`].
+
+pub mod batch;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use deepdive_core::edit::{Edit, EditError, ListEdit, ListField, TextField, Written, check_editable, write_edit};
+use deepdive_core::edit::{
+    Edit, EditError, ListEdit, ListField, TextField, Written, check_editable, is_jpeg_name, write_edit,
+};
 use deepdive_core::extract::Tools;
 use deepdive_core::model::FileId;
 use deepdive_core::store::FileDetail;
@@ -130,7 +135,13 @@ pub enum Job {
     /// Whether the file can be edited (before the editor opens).
     Check { id: FileId, path: PathBuf },
     /// Writes an edit into one file.
-    Write { id: FileId, path: PathBuf, edit: Edit },
+    Write {
+        id: FileId,
+        path: PathBuf,
+        edit: Edit,
+        /// One file of an edit of several (see [`batch`]).
+        batch: bool,
+    },
 }
 
 /// The answer to a [`Job`]; `epoch` is that of the job (see [`Editing::forget`]).
@@ -142,6 +153,7 @@ pub enum Outcome {
         result: Result<(), EditError>,
     },
     Written {
+        batch: bool,
         epoch: u64,
         id: FileId,
         result: Result<Box<Written>, EditError>,
@@ -168,7 +180,8 @@ impl Worker {
                         id,
                         result: writer.check(&path),
                     },
-                    Job::Write { id, path, edit } => Outcome::Written {
+                    Job::Write { id, path, edit, batch } => Outcome::Written {
+                        batch,
                         epoch,
                         id,
                         result: writer.write(&path, &edit).map(Box::new),
@@ -200,32 +213,27 @@ pub enum Availability {
     Disabled(&'static str),
 }
 
-/// Whether a file's name ends in `.jpg` / `.jpeg` (any case): the only files that are written.
-pub fn is_jpeg(rel_path: &str) -> bool {
-    Path::new(rel_path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg"))
-}
-
 /// Why a file cannot be edited now, in this order: demo (never writes), not a JPEG, folder offline, the index is
-/// being moved, the last check failed; else whether its check runs.
+/// being moved, an edit window is open (`busy`), the last check failed; else whether its check runs.
 pub fn availability(
     demo: bool,
     rel_path: &str,
     reachable: bool,
     hold_writes: bool,
+    busy: bool,
     check: Option<&Result<(), EditError>>,
     checking: bool,
 ) -> Availability {
     if demo {
         Availability::Disabled("demo.data_hint")
-    } else if !is_jpeg(rel_path) {
+    } else if !is_jpeg_name(Path::new(rel_path)) {
         Availability::Disabled(EditError::NotJpeg.key())
     } else if !reachable {
         Availability::Disabled("action.offline")
     } else if hold_writes {
         Availability::Disabled("edit.moving")
+    } else if busy {
+        Availability::Disabled("edit.already_open")
     } else if let Some(Err(e)) = check {
         Availability::Disabled(e.key())
     } else if checking {
@@ -633,9 +641,13 @@ pub enum Event {
     SavedNotReread { id: FileId },
     /// A write failed while its editor was no longer open.
     Failed { id: FileId, error: EditError },
+    /// A file of an edit of several was written: its new state goes to the index without a search of its own.
+    BatchSaved { id: FileId, written: Box<Written> },
+    /// An edit of several files ended: the search runs once when `changed` files were written.
+    BatchFinished { changed: usize },
 }
 
-/// The edit mode's state: the worker, the running check and the open editor.
+/// The edit mode's state: the worker, the running check and the open editor (of one file or of several).
 pub struct Editing {
     writer: Arc<dyn Writer>,
     worker: Worker,
@@ -643,6 +655,9 @@ pub struct Editing {
     /// Raised when the index is replaced: outcomes of earlier jobs name ids of the old one and are dropped.
     epoch: u64,
     pub editor: Option<Editor>,
+    pub batch: Option<batch::BatchEditor>,
+    /// Number of the last window for several files.
+    batches: u64,
 }
 
 impl Editing {
@@ -653,6 +668,8 @@ impl Editing {
             check: None,
             epoch: 0,
             editor: None,
+            batch: None,
+            batches: 0,
         }
     }
 
@@ -666,8 +683,9 @@ impl Editing {
         }
     }
 
+    /// An edit window is open (of one file or of several).
     pub fn is_open(&self) -> bool {
-        self.editor.is_some()
+        self.editor.is_some() || self.batch.is_some()
     }
 
     /// The result of the last check of `id` (`None`: none, or it runs) and whether one runs.
@@ -713,20 +731,72 @@ impl Editing {
             id: editor.id,
             path: editor.path.clone(),
             edit: editor.to_edit(),
+            batch: false,
         };
         self.send(job);
     }
 
-    /// Closes the editor (a running write still finishes and is saved to the index).
+    /// Closes the editor of one file (a running write still finishes and is saved to the index).
     pub fn close(&mut self) {
         self.editor = None;
     }
 
-    /// The index was replaced: the editor closes, checks and answers of earlier jobs are forgotten.
+    /// Opens the window for several files, unless an edit window is open.
+    pub fn open_batch(&mut self, items: Vec<batch::BatchItem>) {
+        if !self.is_open() {
+            self.batches += 1;
+            self.batch = Some(batch::BatchEditor::new(self.batches, items));
+        }
+    }
+
+    /// Closes the window for several files, unless it is writing.
+    pub fn close_batch(&mut self) {
+        if self
+            .batch
+            .as_ref()
+            .is_some_and(|b| b.phase != batch::BatchPhase::Running)
+        {
+            self.batch = None;
+        }
+    }
+
+    /// Edit mode was switched off: every window closes (a file being written still finishes and is saved to the
+    /// index; no further file is written).
+    pub fn close_all(&mut self) {
+        self.editor = None;
+        self.batch = None;
+    }
+
+    /// The index was replaced: the windows close, checks and answers of earlier jobs are forgotten.
     pub fn forget(&mut self) {
         self.editor = None;
+        self.batch = None;
         self.check = None;
         self.epoch += 1;
+    }
+
+    /// Sends the next file of a running edit of several once the one before is done; only while `allowed` (edit
+    /// mode on, the index not being moved), else it waits. The end comes back as [`Event::BatchFinished`].
+    pub fn pump_batch(&mut self, allowed: bool) -> Option<Event> {
+        let b = self.batch.as_mut()?;
+        if b.phase != batch::BatchPhase::Running || (!allowed && !b.cancelling()) {
+            return None;
+        }
+        match b.next_job() {
+            batch::Next::Write { id, path, edit } => {
+                self.send(Job::Write {
+                    id,
+                    path,
+                    edit,
+                    batch: true,
+                });
+                None
+            }
+            batch::Next::Finished => Some(Event::BatchFinished {
+                changed: b.summary.changed,
+            }),
+            batch::Next::Wait => None,
+        }
     }
 
     /// Takes the finished jobs; what the app has to do comes back as events.
@@ -748,6 +818,34 @@ impl Editing {
                             events.push(Event::Editable { id, path });
                         }
                         Err(e) => check.result = Some(Err(e)),
+                    }
+                }
+                Outcome::Written {
+                    batch: true,
+                    id,
+                    result,
+                    ..
+                } => {
+                    // the window counts it; when it was closed meanwhile, the file still goes to the index
+                    let counted = self.batch.as_mut().is_some_and(|b| b.written(id, &result));
+                    let changed = match result {
+                        Ok(written) => {
+                            events.push(Event::BatchSaved { id, written });
+                            1
+                        }
+                        Err(EditError::WrittenNotReread(e)) => {
+                            log::warn!("edited file {id} not readable again: {e}");
+                            1
+                        }
+                        Err(error) => {
+                            if !counted {
+                                events.push(Event::Failed { id, error });
+                            }
+                            0
+                        }
+                    };
+                    if !counted {
+                        events.push(Event::BatchFinished { changed });
                     }
                 }
                 Outcome::Written { id, result, .. } => {
@@ -821,53 +919,43 @@ mod tests {
     }
 
     #[test]
-    fn jpeg_names_in_any_case() {
-        for (p, ok) in [
-            ("a.jpg", true),
-            ("x/a.JPEG", true),
-            ("a.Jpg", true),
-            ("a.png", false),
-            ("a.jpg.tif", false),
-            ("jpg", false),
-        ] {
-            assert_eq!(is_jpeg(p), ok, "{p}");
-        }
-    }
-
-    #[test]
     fn availability_names_the_first_reason() {
         let failed = Err(EditError::ReadOnly);
         let passed = Ok(());
         assert_eq!(
-            availability(true, "a.png", false, true, None, false),
+            availability(true, "a.png", false, true, false, None, false),
             Availability::Disabled("demo.data_hint")
         );
         assert_eq!(
-            availability(false, "a.png", false, true, None, false),
+            availability(false, "a.png", false, true, false, None, false),
             Availability::Disabled("edit.err.not_jpeg")
         );
         assert_eq!(
-            availability(false, "a.jpg", false, true, None, false),
+            availability(false, "a.jpg", false, true, false, None, false),
             Availability::Disabled("action.offline")
         );
         assert_eq!(
-            availability(false, "a.jpg", true, true, None, false),
+            availability(false, "a.jpg", true, true, false, None, false),
             Availability::Disabled("edit.moving")
         );
         assert_eq!(
-            availability(false, "a.jpg", true, false, Some(&failed), false),
+            availability(false, "a.jpg", true, false, true, Some(&failed), false),
+            Availability::Disabled("edit.already_open")
+        );
+        assert_eq!(
+            availability(false, "a.jpg", true, false, false, Some(&failed), false),
             Availability::Disabled("edit.err.read_only")
         );
         assert_eq!(
-            availability(false, "a.jpg", true, false, None, true),
+            availability(false, "a.jpg", true, false, false, None, true),
             Availability::Checking
         );
         assert_eq!(
-            availability(false, "a.jpg", true, false, Some(&passed), false),
+            availability(false, "a.jpg", true, false, false, Some(&passed), false),
             Availability::Ready
         );
         assert_eq!(
-            availability(false, "a.jpg", true, false, None, false),
+            availability(false, "a.jpg", true, false, false, None, false),
             Availability::Ready
         );
     }
@@ -1046,5 +1134,121 @@ mod tests {
         let w = FileWriter.write(&p, &edit).unwrap();
         assert_eq!(w.extracted.meta.city.as_deref(), Some("Rom"));
         assert_eq!(w.size, std::fs::metadata(&p).unwrap().len());
+    }
+
+    /// Pumps and polls until the edit of several files ends; returns all events.
+    fn run_batch(editing: &mut Editing, allowed: bool) -> Vec<Event> {
+        let start = Instant::now();
+        let mut events = Vec::new();
+        while !events.iter().any(|e| matches!(e, Event::BatchFinished { .. })) {
+            events.extend(editing.pump_batch(allowed));
+            events.extend(editing.poll());
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        events
+    }
+
+    fn batch_items() -> Vec<batch::BatchItem> {
+        vec![
+            batch::BatchItem {
+                id: 1,
+                name: "a.jpg".into(),
+                target: Ok("a.jpg".into()),
+            },
+            batch::BatchItem {
+                id: 2,
+                name: "b.png".into(),
+                target: Err("edit.err.not_jpeg"),
+            },
+            batch::BatchItem {
+                id: 3,
+                name: "c.jpg".into(),
+                target: Ok("c.jpg".into()),
+            },
+        ]
+    }
+
+    #[test]
+    fn an_edit_of_several_writes_one_file_after_the_other_and_ends_once() {
+        let writer = Arc::new(RecordingWriter::default());
+        let mut editing = Editing::new(writer.clone(), Arc::new(|| {}));
+        editing.open_batch(batch_items());
+        assert!(editing.is_open());
+        editing.open_batch(Vec::new());
+        assert_eq!(editing.batch.as_ref().unwrap().no, 1, "one window at a time");
+        let b = editing.batch.as_mut().unwrap();
+        *b.choice_mut(TextField::City) = batch::TextChoice::Set;
+        *b.value_mut(TextField::City) = "Rom".into();
+        b.confirm();
+        b.start();
+        assert!(editing.pump_batch(false).is_none(), "waits while not allowed");
+        assert!(writer.calls().is_empty());
+        let events = run_batch(&mut editing, true);
+        let city = Edit {
+            texts: vec![(TextField::City, Some("Rom".into()))],
+            ..Edit::default()
+        };
+        assert_eq!(
+            writer.writes(),
+            [(PathBuf::from("a.jpg"), city.clone()), ("c.jpg".into(), city)]
+        );
+        assert!(matches!(
+            &events[..],
+            [
+                Event::BatchSaved { id: 1, .. },
+                Event::BatchSaved { id: 3, .. },
+                Event::BatchFinished { changed: 2 }
+            ]
+        ));
+        let b = editing.batch.as_ref().unwrap();
+        assert_eq!(b.phase, batch::BatchPhase::Finished);
+        assert_eq!((b.summary.changed, b.summary.skipped), (2, 1));
+        editing.close_batch();
+        assert!(!editing.is_open());
+    }
+
+    #[test]
+    fn a_running_edit_of_several_cannot_be_closed_and_its_failures_are_listed() {
+        let writer = Arc::new(RecordingWriter::default());
+        writer.fail_writes(Some(EditError::Changed));
+        let mut editing = Editing::new(writer.clone(), Arc::new(|| {}));
+        editing.open_batch(batch_items());
+        let b = editing.batch.as_mut().unwrap();
+        *b.choice_mut(TextField::Credit) = batch::TextChoice::Clear;
+        b.confirm();
+        b.start();
+        assert!(editing.pump_batch(true).is_none());
+        editing.close_batch();
+        assert!(editing.batch.is_some(), "not while writing");
+        let events = run_batch(&mut editing, true);
+        assert!(matches!(&events[..], [Event::BatchFinished { changed: 0 }]));
+        let b = editing.batch.as_ref().unwrap();
+        assert_eq!(
+            b.summary.failed,
+            [
+                ("a.jpg".to_string(), EditError::Changed),
+                ("c.jpg".to_string(), EditError::Changed)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_written_after_its_window_closed_still_goes_to_the_index() {
+        let writer = Arc::new(RecordingWriter::default());
+        let mut editing = Editing::new(writer.clone(), Arc::new(|| {}));
+        editing.open_batch(batch_items());
+        let b = editing.batch.as_mut().unwrap();
+        *b.choice_mut(TextField::Credit) = batch::TextChoice::Clear;
+        b.confirm();
+        b.start();
+        editing.pump_batch(true);
+        editing.close_all();
+        let events = run_batch(&mut editing, true);
+        assert!(matches!(
+            &events[..],
+            [Event::BatchSaved { id: 1, .. }, Event::BatchFinished { changed: 1 }]
+        ));
+        assert_eq!(writer.writes().len(), 1, "no further file");
     }
 }

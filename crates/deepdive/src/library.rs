@@ -2,7 +2,7 @@
 //! Nothing here draws; the UI reads this state and calls its methods. All index work goes through [`Engine`]
 //! requests (queued in an outbox, sent once per frame), so the UI never blocks.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -66,6 +66,17 @@ pub struct Status {
     at: Instant,
 }
 
+/// How a hit was clicked (see [`Library::click`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// Selects only this hit.
+    Plain,
+    /// Ctrl click: adds or removes it.
+    Toggle,
+    /// Shift click: the range from the anchor; `add` (Ctrl as well) keeps the files picked before.
+    Range { add: bool },
+}
+
 #[derive(Clone, Copy, Debug)]
 enum PickFor {
     AddFolder(SpaceId),
@@ -105,8 +116,13 @@ pub struct Library {
     pub stats: Option<Result<IndexStats, String>>,
     /// The hits of the last accepted search, loaded page by page.
     pub results: Results,
-    /// The file the user selected in the results (the details column shows it).
+    /// The file the user selected in the results (the details column shows it): the current one of a selection.
     pub selected: Option<FileId>,
+    /// The files picked with Ctrl / Shift click or Ctrl+A (see [`Library::selected_ids`]); empty or one entry when
+    /// only `selected` counts.
+    selection: BTreeSet<FileId>,
+    /// Where a Shift click starts its range: the file of the last plain or Ctrl click.
+    anchor: Option<FileId>,
     /// Index of a hit the results view has to bring into view (set when the selection moved by key).
     pub scroll_to: Option<usize>,
     /// Rows (grid) or hits (list) the results view drew last frame.
@@ -258,7 +274,7 @@ fn failure_text(cat: &Catalog, what: &str, error: &str) -> String {
         "search.deleted" => "search.deleted.failed",
         "mark.set" => "mark.failed",
         "thumbs.requeued" => "thumbs.requeued.failed",
-        "edit.saved" => "edit.index_failed",
+        "edit.saved" | "edit.batch_item" => "edit.index_failed",
         "index.reset_failed" => {
             return cat.trf("status.with_detail", &[("text", cat.tr(what)), ("error", error)]);
         }
@@ -283,6 +299,8 @@ impl Library {
             reveal_folder: false,
             results: Results::default(),
             selected: None,
+            selection: BTreeSet::new(),
+            anchor: None,
             scroll_to: None,
             visible_rows: 0..0,
             spaces_known: false,
@@ -362,6 +380,8 @@ impl Library {
         self.doomed_roots.clear();
         self.index_requests.clear();
         self.selected = None;
+        self.selection.clear();
+        self.anchor = None;
         self.detail = None;
         self.detail_error = None;
         self.detail_for = None;
@@ -672,13 +692,121 @@ impl Library {
 
     /// A file's IPTC was written: its new size, mtime and metadata go to the index (held back while the index is
     /// moved, like every change). The answer (`edit.saved`) says so, reloads the details and searches again.
-    pub fn save_edited(&mut self, id: FileId, written: deepdive_core::edit::Written) {
+    /// With `quiet` (one file of an edit of several) the answer says nothing and does not search; [`Self::edits_done`]
+    /// does that once for all of them.
+    pub fn save_edited(&mut self, id: FileId, written: deepdive_core::edit::Written, quiet: bool) {
         self.outbox.push(Request::SaveEdited {
             id,
             size: written.size,
             mtime: written.mtime,
             extracted: Box::new(written.extracted),
+            quiet,
         });
+    }
+
+    /// An edit of several files ended: once the index stored all of them (`edit.batch_saved`, answered after the
+    /// `SaveEdited` sent before), the search runs again and the details reload.
+    pub fn edits_done(&mut self) {
+        self.outbox.push(Request::EditsDone);
+    }
+
+    // ---- selection of several files -----------------------------------------------------------------------------
+
+    /// A click on hit `id`: a plain click selects only it, a Ctrl click adds or removes it, a Shift click selects
+    /// the hits from the anchor (the last plain or Ctrl click) to it (with Ctrl as well: adds them).
+    pub fn click(&mut self, id: FileId, how: Click) {
+        match how {
+            Click::Plain => {
+                self.selection = BTreeSet::from([id]);
+                self.selected = Some(id);
+                self.anchor = Some(id);
+            }
+            Click::Toggle => {
+                let mut set: BTreeSet<FileId> = self.selected_ids().into_iter().collect();
+                if set.remove(&id) {
+                    if self.selected == Some(id) {
+                        // the current file is the first one still picked (in the order of the hits)
+                        self.selected = self.in_hit_order(&set).first().copied().or(self.selected);
+                    }
+                } else {
+                    set.insert(id);
+                    self.selected = Some(id);
+                }
+                self.selection = set;
+                self.anchor = Some(id);
+            }
+            Click::Range { add } => {
+                let anchor = self.anchor.or(self.selected).unwrap_or(id);
+                let (Some(a), Some(b)) = (self.results.index_of(anchor), self.results.index_of(id)) else {
+                    return self.click(id, Click::Plain);
+                };
+                let range = self.results.hits[a.min(b)..=a.max(b)].iter().map(|h| h.id);
+                if add {
+                    let mut set: BTreeSet<FileId> = self.selected_ids().into_iter().collect();
+                    set.extend(range);
+                    self.selection = set;
+                } else {
+                    self.selection = range.collect();
+                }
+                self.selected = Some(id);
+                self.anchor = Some(anchor);
+            }
+        }
+    }
+
+    /// Ctrl+A: every loaded hit.
+    pub fn select_all(&mut self) {
+        self.selection = self.results.hits.iter().map(|h| h.id).collect();
+        if self.selected.is_none() {
+            self.selected = self.results.hits.first().map(|h| h.id);
+        }
+    }
+
+    /// Esc: back to the current file alone. Returns whether there was a selection of several to clear.
+    pub fn clear_selection(&mut self) -> bool {
+        let several = self.selection.len() >= 2;
+        self.selection.clear();
+        several
+    }
+
+    /// Selects `id` alone (moved by key, clicked on the map).
+    pub fn select_one(&mut self, id: FileId) {
+        self.selection.clear();
+        self.selected = Some(id);
+        self.anchor = Some(id);
+    }
+
+    /// Whether hit `id` is drawn as selected.
+    pub fn is_selected(&self, id: FileId) -> bool {
+        self.selected == Some(id) || (self.selection.len() >= 2 && self.selection.contains(&id))
+    }
+
+    /// The selected files in the order of the hits: those picked when several are, else the current one.
+    pub fn selected_ids(&self) -> Vec<FileId> {
+        if self.selection.len() >= 2 {
+            self.in_hit_order(&self.selection)
+        } else {
+            self.selected.into_iter().collect()
+        }
+    }
+
+    /// How many files are selected (more than one only with Ctrl / Shift / Ctrl+A).
+    pub fn selection_len(&self) -> usize {
+        if self.selection.len() >= 2 {
+            self.selection.len()
+        } else {
+            usize::from(self.selected.is_some())
+        }
+    }
+
+    fn in_hit_order(&self, set: &BTreeSet<FileId>) -> Vec<FileId> {
+        // a new result set keeps only the picked files among its hits (see `handle`), so all of them are loaded
+        self.results
+            .hits
+            .iter()
+            .map(|h| h.id)
+            .filter(|id| set.contains(id))
+            .collect()
     }
 
     /// Opens a file in the system's program; the app takes `open_request` and opens the file.
@@ -821,9 +949,20 @@ impl Library {
         match reply {
             mut reply @ Reply::Search { .. } => {
                 self.overlay_marks(&mut reply);
-                // new hits: the lightbox closes when its file is not among them any more
-                if self.results.apply(reply) && self.lightbox.is_some_and(|id| self.results.index_of(id).is_none()) {
-                    self.lightbox = None;
+                let first_page = matches!(&reply, Reply::Search { page, result: Ok(_), .. } if page.offset == 0);
+                if self.results.apply(reply) {
+                    // new hits: the lightbox closes when its file is not among them any more
+                    if self.lightbox.is_some_and(|id| self.results.index_of(id).is_none()) {
+                        self.lightbox = None;
+                    }
+                    if first_page {
+                        // a new result set keeps only the picked files on its first page
+                        let present: HashSet<FileId> = self.results.hits.iter().map(|h| h.id).collect();
+                        self.selection.retain(|id| present.contains(id));
+                        if self.anchor.is_some_and(|id| !present.contains(&id)) {
+                            self.anchor = None;
+                        }
+                    }
                 }
             }
             Reply::Facet { r#gen, facet, result } if engine::accept(self.gen_no, r#gen) => {
@@ -903,6 +1042,13 @@ impl Library {
             },
             Reply::Done { what, result } => match result {
                 Ok(_) if what == "mark.set" => self.mark_answered(false),
+                // one file of an edit of several: the search runs once at the end
+                Ok(_) if what == "edit.batch_item" => {}
+                Ok(_) if what == "edit.batch_saved" => {
+                    // the edit window shows the summary; the hits and the details show the new values
+                    self.research();
+                    self.reload_detail();
+                }
                 Ok(detail) => {
                     if is_delete(what) {
                         let confirmed = self.pending_deletes.pop_front().unwrap_or_default();
@@ -1441,7 +1587,7 @@ mod tests {
         let engine = Engine::start(store, Arc::new(|| {}));
         let mut lib = lib_with_hits(1);
         lib.hold_writes = true;
-        lib.save_edited(0, written());
+        lib.save_edited(0, written(), false);
         lib.flush(&engine);
         assert!(
             matches!(
@@ -1478,6 +1624,93 @@ mod tests {
             "{}",
             s.text
         );
+    }
+
+    #[test]
+    fn files_of_an_edit_of_several_are_saved_quietly_and_searched_once() {
+        let mut lib = lib_with_hits(3);
+        lib.selected = Some(1);
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        lib.save_edited(0, written(), true);
+        lib.save_edited(1, written(), true);
+        lib.edits_done();
+        assert!(matches!(
+            lib.outbox.as_slice(),
+            [
+                Request::SaveEdited { id: 0, quiet: true, .. },
+                Request::SaveEdited { id: 1, quiet: true, .. },
+                Request::EditsDone
+            ]
+        ));
+        assert!(writes(&Request::EditsDone), "held back with the saves while moving");
+        lib.outbox.clear();
+        lib.handle(done("edit.batch_item", Ok("")), &cat, Instant::now());
+        assert!(lib.outbox.is_empty() && lib.status.is_none(), "nothing per file");
+        lib.handle(done("edit.batch_item", Err("disk full")), &cat, Instant::now());
+        assert!(lib.status.as_ref().unwrap().text.contains("index"));
+        lib.status = None;
+        lib.handle(done("edit.batch_saved", Ok("")), &cat, Instant::now());
+        assert!(lib.status.is_none(), "the window shows the summary");
+        assert!(lib.outbox.iter().any(|r| matches!(r, Request::Search { .. })));
+        assert!(lib.outbox.iter().any(|r| matches!(r, Request::Detail { id: 1 })));
+    }
+
+    #[test]
+    fn ctrl_and_shift_clicks_pick_several_files() {
+        let mut lib = lib_with_hits(6);
+        lib.click(1, Click::Plain);
+        assert_eq!((lib.selected_ids(), lib.selection_len()), (vec![1], 1));
+        lib.click(3, Click::Toggle);
+        assert_eq!(lib.selected_ids(), [1, 3]);
+        assert_eq!(lib.selected, Some(3), "the clicked one is the current one");
+        lib.click(5, Click::Range { add: false });
+        assert_eq!(lib.selected_ids(), [3, 4, 5], "from the anchor (last Ctrl click)");
+        lib.click(0, Click::Range { add: true });
+        assert_eq!(lib.selected_ids(), [0, 1, 2, 3, 4, 5]);
+        lib.click(0, Click::Toggle);
+        assert_eq!(lib.selected_ids(), [1, 2, 3, 4, 5]);
+        assert_eq!(
+            lib.selected,
+            Some(1),
+            "the current one was removed: the first still picked"
+        );
+        lib.selected = Some(2);
+        lib.click(2, Click::Toggle);
+        assert_eq!(lib.selected, Some(1));
+        assert!(lib.is_selected(1) && !lib.is_selected(2));
+        assert!(lib.clear_selection());
+        assert_eq!(lib.selected_ids(), [1]);
+        assert!(!lib.clear_selection(), "nothing more to clear");
+        lib.select_all();
+        assert_eq!(lib.selection_len(), 6);
+        lib.click(4, Click::Plain);
+        assert_eq!(lib.selected_ids(), [4]);
+    }
+
+    #[test]
+    fn a_new_result_set_keeps_only_the_picked_files_among_its_hits() {
+        let mut lib = lib_with_hits(0);
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        let page = |r#gen, ids: &[FileId]| {
+            let mut with = lib_with_hits(6).results.hits;
+            with.retain(|h| ids.contains(&h.id));
+            Reply::Search {
+                r#gen,
+                page: Page { offset: 0, limit: 200 },
+                result: Ok(deepdive_core::query::SearchPage {
+                    total: with.len() as u64,
+                    hits: with,
+                }),
+            }
+        };
+        lib.results.begin(1);
+        lib.handle(page(1, &[0, 1, 2, 3]), &cat, Instant::now());
+        lib.select_all();
+        assert_eq!(lib.selection_len(), 4);
+        lib.results.begin(2);
+        lib.handle(page(2, &[1, 3, 5]), &cat, Instant::now());
+        assert_eq!(lib.selected_ids(), [1, 3]);
+        assert_eq!(lib.selection_len(), 2);
     }
 
     #[test]

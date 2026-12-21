@@ -25,7 +25,8 @@ fn io_err(e: std::io::Error) -> EditError {
     }
 }
 
-fn is_jpeg_name(path: &Path) -> bool {
+/// Whether a file name ends in `.jpg` / `.jpeg` (any case): the only files the edit mode writes.
+pub fn is_jpeg_name(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg"))
@@ -149,6 +150,20 @@ mod tests {
         v.extend(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
         v.extend([0xFF, 0xDA, 0x00, 0x08, 1, 1, 0, 0, 0x3F, 0, 1, 2, 3, 4, 5, 0xFF, 0xD9]);
         v
+    }
+
+    #[test]
+    fn jpeg_names_in_any_case() {
+        for (p, ok) in [
+            ("a.jpg", true),
+            ("x/a.JPEG", true),
+            ("a.Jpg", true),
+            ("a.png", false),
+            ("a.jpg.tif", false),
+            ("jpg", false),
+        ] {
+            assert_eq!(is_jpeg_name(Path::new(p)), ok, "{p}");
+        }
     }
 
     fn city(v: &str) -> Edit {

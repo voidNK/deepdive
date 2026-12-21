@@ -6,6 +6,7 @@ pub use connections::secret_edit_id;
 pub(crate) mod details;
 mod dialogs;
 mod edit;
+mod edit_batch;
 mod filters;
 mod index_status;
 mod lightbox;
@@ -59,6 +60,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     if matches!(app.state, StoreState::Ready(_)) {
         edit::show(app, ui.ctx());
+        edit_batch::show(app, ui.ctx());
     }
 }
 

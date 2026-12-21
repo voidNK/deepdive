@@ -9,7 +9,7 @@ mod xmp;
 
 use chrono::NaiveDate;
 
-pub use file::{Written, check_editable, write_edit, write_edit_with};
+pub use file::{Written, check_editable, is_jpeg_name, write_edit, write_edit_with};
 
 use crate::extract::{self, extract_jpeg_bytes};
 use crate::model::Extracted;

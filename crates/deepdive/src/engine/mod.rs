@@ -87,7 +87,12 @@ pub enum Request {
         size: u64,
         mtime: i64,
         extracted: Box<Extracted>,
+        /// One file of an edit of several: answered as `edit.batch_item` (no notice, no search of its own).
+        quiet: bool,
     },
+    /// Answered as `edit.batch_saved` once the `SaveEdited` of an edit of several files sent before it are done
+    /// (the admin thread works them off in order): then the search runs once.
+    EditsDone,
     /// `epoch` comes back in the answer, so that the answer of an earlier store can be told from the current one.
     ResetInterrupted {
         holder: String,
@@ -540,10 +545,13 @@ fn admin(store: &dyn Store, request: Request, out: &Out) {
             size,
             mtime,
             extracted,
+            quiet,
         } => {
             let result = store.save_edited(id, size, mtime, &extracted);
-            done(out, "edit.saved", result.map(|()| String::new()));
+            let what = if quiet { "edit.batch_item" } else { "edit.saved" };
+            done(out, what, result.map(|()| String::new()));
         }
+        Request::EditsDone => done(out, "edit.batch_saved", Ok(String::new())),
         Request::RequeueThumbsNone => {
             done(
                 out,
@@ -910,6 +918,7 @@ mod tests {
             size: 4242,
             mtime: 777,
             extracted: Box::new(extracted),
+            quiet: false,
         });
         let result = wait(&engine, |r| match r {
             Reply::Done {
@@ -923,6 +932,43 @@ mod tests {
         assert_eq!((detail.size, detail.mtime), (4242, 777));
         assert_eq!(detail.meta.city.as_deref(), Some("Rom"));
         assert_eq!(detail.keywords, ["Brunnen"]);
+    }
+
+    #[test]
+    fn edits_of_several_files_answer_quietly_and_then_once() {
+        let (store, _, _dirs) = store_with(&[("A", 1)]);
+        let (engine, _) = engine(store.clone());
+        engine.send(search(1, 0));
+        let id = wait(&engine, |r| match r {
+            Reply::Search { r#gen: 1, result, .. } => Some(result.unwrap().hits[0].id),
+            _ => None,
+        });
+        engine.send(Request::SaveEdited {
+            id,
+            size: 5,
+            mtime: 6,
+            extracted: Box::default(),
+            quiet: true,
+        });
+        engine.send(Request::EditsDone);
+        let mut answers = Vec::new();
+        let start = Instant::now();
+        while answers.len() < 2 {
+            answers.extend(engine.poll().into_iter().filter_map(|r| match r {
+                Reply::Done { what, result } => Some((what, result)),
+                _ => None,
+            }));
+            assert!(start.elapsed() < Duration::from_secs(15), "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            answers,
+            [
+                ("edit.batch_item", Ok(String::new())),
+                ("edit.batch_saved", Ok(String::new()))
+            ]
+        );
+        assert_eq!(store.file_detail(id).unwrap().size, 5);
     }
 
     #[test]

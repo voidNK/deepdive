@@ -530,5 +530,21 @@
   "edit.err.extended_xmp": "Plik zawiera rozszerzone XMP, którego deepdive nie może edytować. Nic nie zapisano.",
   "edit.err.invalid": "Nieprawidłowa wartość. Nic nie zapisano.",
   "edit.err.io": "Nie udało się zapisać pliku. Nic nie zmieniono.",
-  "edit.err.written_not_reread": "Plik został zapisany, ale nie udało się go ponownie odczytać. Indeks zostanie zaktualizowany przy następnym indeksowaniu."
+  "edit.err.written_not_reread": "Plik został zapisany, ale nie udało się go ponownie odczytać. Indeks zostanie zaktualizowany przy następnym indeksowaniu.",
+  "results.selected": "Zaznaczono: {count}",
+  "edit.already_open": "Okno edycji jest już otwarte",
+  "edit.batch_button": "Edytuj pliki ({count})",
+  "edit.batch_title": "Edycja IPTC – pliki: {count}",
+  "edit.choice.unchanged": "bez zmian",
+  "edit.choice.set": "ustaw na …",
+  "edit.choice.clear": "wyczyść",
+  "edit.list_add": "{field}: dodaj",
+  "edit.list_remove": "{field}: usuń",
+  "edit.apply": "Zastosuj",
+  "edit.batch_skipped": "Pominięte zostaną zaznaczone pliki: {count} (nie JPEG lub folder offline).",
+  "edit.confirm": "Zmienić pliki ({count})? (pominięte: {skipped} – nie JPEG / offline)",
+  "edit.progress": "{done} z {total}",
+  "edit.stopping": "Zatrzymanie po bieżącym pliku …",
+  "edit.summary": "zmienione: {changed}, pominięte: {skipped}, błędy: {failed}",
+  "edit.batch_not_reread": "Z tego zapisano {count}, ale nie udało się ich ponownie odczytać. Indeks zostanie zaktualizowany przy następnym indeksowaniu."
 }

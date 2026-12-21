@@ -1,6 +1,7 @@
 //! The IPTC editor window of edit mode: tabs like the search form (content, location, creator & rights), the index
 //! values as text, changed fields marked, invalid ones outlined red. It only edits the state in
-//! [`crate::editing::Editor`]; checking and writing the file happen on the edit thread.
+//! [`crate::editing::Editor`]; checking and writing the file happen on the edit thread. The window for several files
+//! is in [`super::edit_batch`].
 
 use deepdive_core::i18n::Catalog;
 use eframe::egui::{self, Button, Id, Key, Label, Modifiers, Order, RichText, Stroke, StrokeKind, Ui};
@@ -9,9 +10,9 @@ use crate::app::App;
 use crate::editing::{EditTab, Editor, Item, Phase, error_text, list_label, tab_items, text_label};
 
 /// Width of the one-line fields.
-const FIELD_WIDTH: f32 = 360.0;
+pub(super) const FIELD_WIDTH: f32 = 360.0;
 /// Share of the window height the fields may take before they scroll.
-const MAX_HEIGHT_SHARE: f32 = 0.6;
+pub(super) const MAX_HEIGHT_SHARE: f32 = 0.6;
 
 enum Action {
     Save,
@@ -32,18 +33,27 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut action = None;
     let title = format!("{} – {}", cat.tr("edit.title"), editor.name);
     let max_height = ctx.content_rect().height() * MAX_HEIGHT_SHARE;
+    // the id names the file: the fields (and egui's undo of what was typed) never carry over to another file
     let shown = egui::Window::new(title)
-        .id(Id::unique("iptc-editor"))
+        .id(Id::unique(("iptc-editor", editor.id)))
         .order(Order::Foreground)
         .collapsible(false)
         .resizable(true)
         .default_width(FIELD_WIDTH + 220.0)
         .open(&mut open)
         .show(ctx, |ui| {
-            tab_bar(ui, &cat, editor);
+            let mut tab = editor.tab;
+            tab_bar(
+                ui,
+                &cat,
+                &mut tab,
+                |t| editor.changed_in(t),
+                |t| editor.tab_has_error(t),
+            );
+            editor.tab = tab;
             ui.separator();
             egui::ScrollArea::vertical()
-                .id_salt(("iptc-editor-fields", editor.tab))
+                .id_salt(("iptc-editor-fields", editor.id, editor.tab))
                 .max_height(max_height)
                 .show(ui, |ui| body(ui, &cat, editor));
             ui.separator();
@@ -84,20 +94,26 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 }
 
 /// One button per tab, with the number of its changed fields; red when one of them is invalid.
-fn tab_bar(ui: &mut Ui, cat: &Catalog, editor: &mut Editor) {
+pub(super) fn tab_bar(
+    ui: &mut Ui,
+    cat: &Catalog,
+    current: &mut EditTab,
+    changed: impl Fn(EditTab) -> usize,
+    has_error: impl Fn(EditTab) -> bool,
+) {
     ui.horizontal_wrapped(|ui| {
         for tab in EditTab::ALL {
             let name = cat.tr(tab.key());
-            let text = match editor.changed_in(tab) {
+            let text = match changed(tab) {
                 0 => name.to_string(),
                 n => format!("{name} ({n})"),
             };
             let mut text = RichText::new(text);
-            if editor.tab_has_error(tab) {
+            if has_error(tab) {
                 text = text.color(ui.visuals().error_fg_color);
             }
-            if ui.selectable_label(editor.tab == tab, text).clicked() {
-                editor.tab = tab;
+            if ui.selectable_label(*current == tab, text).clicked() {
+                *current = tab;
             }
         }
     });
@@ -106,7 +122,7 @@ fn tab_bar(ui: &mut Ui, cat: &Catalog, editor: &mut Editor) {
 /// The fields of the shown tab: the short ones in a grid, the long texts over the full width below.
 fn body(ui: &mut Ui, cat: &Catalog, editor: &mut Editor) {
     let items = tab_items(editor.tab);
-    egui::Grid::new(("iptc-editor-grid", editor.tab))
+    egui::Grid::new(("iptc-editor-grid", editor.id, editor.tab))
         .num_columns(2)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
@@ -122,8 +138,8 @@ fn body(ui: &mut Ui, cat: &Catalog, editor: &mut Editor) {
 }
 
 /// The label of a field; changed ones stand out (with a tooltip saying so).
-fn label(ui: &mut Ui, cat: &Catalog, key: &str, changed: bool) -> egui::Response {
-    let mut text = RichText::new(cat.tr(key));
+pub(super) fn label(ui: &mut Ui, cat: &Catalog, text: &str, changed: bool) -> egui::Response {
+    let mut text = RichText::new(text);
     if changed {
         text = text.color(ui.visuals().warn_fg_color).strong();
     }
@@ -136,7 +152,7 @@ fn label(ui: &mut Ui, cat: &Catalog, key: &str, changed: bool) -> egui::Response
 }
 
 /// Red outline and the error as tooltip when the field's value is invalid.
-fn mark(ui: &Ui, cat: &Catalog, response: egui::Response, error: Option<&str>) {
+pub(super) fn mark(ui: &Ui, cat: &Catalog, response: egui::Response, error: Option<&str>) {
     if let Some(key) = error {
         ui.painter().rect_stroke(
             response.rect.expand(1.0),
@@ -163,9 +179,13 @@ fn row(ui: &mut Ui, cat: &Catalog, editor: &mut Editor, item: Item) {
         }
         Item::Lines(_) => return,
     };
-    let l = label(ui, cat, key, changed);
+    let l = label(ui, cat, cat.tr(key), changed);
     let response = ui
-        .add(egui::TextEdit::singleline(value).desired_width(FIELD_WIDTH))
+        .add(
+            egui::TextEdit::singleline(value)
+                .id_salt(("iptc-editor-field", key))
+                .desired_width(FIELD_WIDTH),
+        )
         .labelled_by(l.id);
     mark(ui, cat, response, editor.error(item));
 }
@@ -174,10 +194,11 @@ fn row(ui: &mut Ui, cat: &Catalog, editor: &mut Editor, item: Item) {
 fn lines(ui: &mut Ui, cat: &Catalog, editor: &mut Editor, item: Item) {
     let Item::Lines(f) = item else { return };
     let changed = editor.item_changed(item);
-    let l = label(ui, cat, text_label(f), changed);
+    let l = label(ui, cat, cat.tr(text_label(f)), changed);
     let response = ui
         .add(
             egui::TextEdit::multiline(editor.text_mut(f))
+                .id_salt(("iptc-editor-field", text_label(f)))
                 .desired_rows(3)
                 .desired_width(f32::INFINITY),
         )

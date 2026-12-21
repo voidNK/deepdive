@@ -399,7 +399,7 @@ fn apply(app: &mut App, ui: &mut Ui, outcome: Outcome) {
         let _ = memory.set_zoom((memory.zoom() + CLICK_ZOOM).min(MAX_ZOOM));
     }
     if let Some(id) = outcome.select {
-        app.lib.selected = Some(id);
+        app.lib.select_one(id);
         // the details are in the right column: show it
         app.right_open = true;
     }

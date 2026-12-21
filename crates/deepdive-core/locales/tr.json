@@ -530,5 +530,21 @@
   "edit.err.extended_xmp": "Dosya, deepdive’ın düzenleyemediği genişletilmiş XMP içeriyor. Hiçbir şey kaydedilmedi.",
   "edit.err.invalid": "Geçersiz değer. Hiçbir şey kaydedilmedi.",
   "edit.err.io": "Dosya yazılamadı. Hiçbir şey değiştirilmedi.",
-  "edit.err.written_not_reread": "Dosya kaydedildi ancak yeniden okunamadı. Dizin bir sonraki dizinlemede güncellenecek."
+  "edit.err.written_not_reread": "Dosya kaydedildi ancak yeniden okunamadı. Dizin bir sonraki dizinlemede güncellenecek.",
+  "results.selected": "{count} seçili",
+  "edit.already_open": "Bir düzenleme penceresi zaten açık",
+  "edit.batch_button": "{count} dosyayı düzenle",
+  "edit.batch_title": "IPTC düzenle – {count} dosya",
+  "edit.choice.unchanged": "değiştirilmedi",
+  "edit.choice.set": "şuna ayarla …",
+  "edit.choice.clear": "temizle",
+  "edit.list_add": "{field}: ekle",
+  "edit.list_remove": "{field}: kaldır",
+  "edit.apply": "Uygula",
+  "edit.batch_skipped": "Seçili dosyalardan {count} tanesi atlanacak (JPEG değil veya klasör çevrimdışı).",
+  "edit.confirm": "{count} dosya değiştirilsin mi? ({skipped} tanesi atlanacak: JPEG değil / çevrimdışı)",
+  "edit.progress": "{done} / {total}",
+  "edit.stopping": "Geçerli dosyadan sonra durduruluyor …",
+  "edit.summary": "{changed} değiştirildi, {skipped} atlandı, {failed} hata",
+  "edit.batch_not_reread": "Bunlardan {count} tanesi kaydedildi ancak yeniden okunamadı. Dizin bir sonraki dizinlemede güncellenecek."
 }

@@ -421,6 +421,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.weak(cat.tr("detail.none"));
         return;
     }
+    if several(ui, &cat, app.lib.selection_len(), app.batch_availability()) {
+        app.start_batch();
+    }
     let mut intent = None;
     let demo = app.is_demo();
     let edit = app.lib.detail.as_ref().and_then(|d| app.edit_availability(d.id));
@@ -714,6 +717,34 @@ pub(super) fn edit_button(ui: &mut Ui, cat: &Catalog, edit: Availability) -> boo
             false
         }
     }
+}
+
+/// With several files selected: how many, and in edit mode "Edit N files" (disabled with the reason). Returns
+/// whether that was clicked.
+fn several(ui: &mut Ui, cat: &Catalog, count: usize, batch: Option<Availability>) -> bool {
+    if count < 2 {
+        return false;
+    }
+    let n = count.to_string();
+    let mut clicked = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(cat.trf("results.selected", &[("count", &n)]));
+        if let Some(batch) = batch {
+            let button = Button::new(cat.trf("edit.batch_button", &[("count", &n)]));
+            clicked = match batch {
+                Availability::Disabled(key) => {
+                    ui.add_enabled(false, button).on_disabled_hover_text(cat.tr(key));
+                    false
+                }
+                _ => ui.add(button).clicked(),
+            };
+        }
+    });
+    if let Some(Availability::Disabled(key)) = batch {
+        ui.colored_label(ui.visuals().warn_fg_color, cat.tr(key));
+    }
+    ui.separator();
+    clicked
 }
 
 /// Label and value lines in two columns.

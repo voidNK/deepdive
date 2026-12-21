@@ -530,5 +530,21 @@
   "edit.err.extended_xmp": "El archivo tiene XMP extendido, que deepdive no puede editar. No se guardó nada.",
   "edit.err.invalid": "Valor no válido. No se guardó nada.",
   "edit.err.io": "No se pudo escribir el archivo. No se cambió nada.",
-  "edit.err.written_not_reread": "El archivo se guardó, pero no se pudo volver a leer. El índice se actualizará en la próxima indexación."
+  "edit.err.written_not_reread": "El archivo se guardó, pero no se pudo volver a leer. El índice se actualizará en la próxima indexación.",
+  "results.selected": "{count} seleccionados",
+  "edit.already_open": "Ya hay una ventana de edición abierta",
+  "edit.batch_button": "Editar {count} archivos",
+  "edit.batch_title": "Editar IPTC – {count} archivos",
+  "edit.choice.unchanged": "sin cambios",
+  "edit.choice.set": "establecer en …",
+  "edit.choice.clear": "vaciar",
+  "edit.list_add": "{field}: añadir",
+  "edit.list_remove": "{field}: quitar",
+  "edit.apply": "Aplicar",
+  "edit.batch_skipped": "Se omiten {count} de los archivos seleccionados (no son JPEG o la carpeta no está disponible).",
+  "edit.confirm": "¿Cambiar {count} archivos? (se omiten {skipped}: no JPEG / sin conexión)",
+  "edit.progress": "{done} de {total}",
+  "edit.stopping": "Se detendrá tras el archivo actual …",
+  "edit.summary": "{changed} cambiados, {skipped} omitidos, {failed} con error",
+  "edit.batch_not_reread": "{count} de ellos se guardaron, pero no se pudieron volver a leer. El índice se actualizará en la próxima indexación."
 }

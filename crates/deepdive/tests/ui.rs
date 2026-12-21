@@ -510,6 +510,97 @@ fn arrow_keys_work_after_a_click_but_not_with_a_focused_slider() {
     assert_eq!(h.state().lib.selected, before);
 }
 
+/// The names of the selected files, in the order of the hits.
+fn selected_names(h: &Harness<'static, App>) -> Vec<String> {
+    let lib = &h.state().lib;
+    lib.selected_ids()
+        .into_iter()
+        .map(|id| lib.results.hits.iter().find(|x| x.id == id).unwrap().name.clone())
+        .collect()
+}
+
+fn hit_name(h: &Harness<'static, App>, index: usize) -> String {
+    h.state().lib.results.hits[index].name.clone()
+}
+
+#[test]
+fn ctrl_and_shift_clicks_select_several_tiles_and_escape_clears() {
+    use eframe::egui::{Key, Modifiers};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    h.run();
+    let names: Vec<String> = (0..3).map(|i| hit_name(&h, i)).collect();
+    h.get_by_role_and_label(Role::Button, &names[0]).click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, &names[2])
+        .click_modifiers(Modifiers::COMMAND);
+    h.run();
+    assert_eq!(selected_names(&h), [names[0].clone(), names[2].clone()]);
+    assert!(h.query_all_by_label("2 selected").count() > 0, "the count is shown");
+    h.get_by_role_and_label(Role::Button, &names[1])
+        .click_modifiers(Modifiers::SHIFT);
+    h.run();
+    assert_eq!(
+        selected_names(&h),
+        [names[1].clone(), names[2].clone()],
+        "a range from the anchor (the last Ctrl click) to the clicked tile"
+    );
+    h.get_by_role_and_label(Role::Button, &names[0])
+        .click_modifiers(Modifiers::SHIFT);
+    h.run();
+    assert_eq!(selected_names(&h), names, "the whole range");
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().lib.selection_len(), 1, "Esc leaves the current file");
+    assert_eq!(h.state().lib.selected_hit().unwrap().name, names[0]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    assert_eq!(selected_names(&h), names, "Ctrl+A selects every hit");
+    assert!(h.query_all_by_label("3 selected").count() > 0);
+    h.get_by_role_and_label(Role::Button, &names[1]).click();
+    h.run();
+    assert_eq!(selected_names(&h), [names[1].clone()], "a plain click selects one");
+}
+
+#[test]
+fn ctrl_a_leaves_a_focused_text_field_alone() {
+    use eframe::egui::{Key, Modifiers};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "bild0.jpg").click();
+    h.run();
+    h.get_all_by_role(Role::TextInput).next().unwrap().focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    assert_eq!(h.state().lib.selection_len(), 1);
+}
+
+#[test]
+fn ctrl_clicks_select_several_rows_of_the_list() {
+    use eframe::egui::Modifiers;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sample_dir(tmp.path());
+    let mut h = harness_picking(tmp.path(), &dir);
+    seed(&mut h, &dir);
+    h.get_by_label("List").click();
+    h.run();
+    let names: Vec<String> = (0..3).map(|i| hit_name(&h, i)).collect();
+    h.get_all_by_label(&names[0]).next().unwrap().click();
+    h.run();
+    h.get_all_by_label(&names[1])
+        .next()
+        .unwrap()
+        .click_modifiers(Modifiers::COMMAND);
+    h.run();
+    assert_eq!(selected_names(&h), [names[0].clone(), names[1].clone()]);
+}
+
 #[test]
 fn list_sort_by_name() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3602,9 +3693,12 @@ fn form_remembers_the_tab() {
 
 mod edit {
     use super::*;
-    use deepdive::editing::{RecordingWriter, WriterCall};
-    use deepdive_core::edit::{Edit, EditError, TextField};
-    use eframe::egui::Key;
+    use deepdive::editing::batch::BatchPhase;
+    use deepdive::editing::{RecordingWriter, Writer, WriterCall};
+    use deepdive_core::edit::{Edit, EditError, ListEdit, ListField, TextField, Written};
+    use eframe::egui::{Key, Modifiers};
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, Sender};
 
     /// The sample folder seeded; edit mode as given; a recording writer unless `real` (then the files in the temp
     /// folder are written).
@@ -3867,5 +3961,243 @@ mod edit {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names.len(), 3, "no temporary file left: {names:?}");
+    }
+
+    fn id_of(h: &Harness<'static, App>, name: &str) -> i64 {
+        h.state().lib.results.hits.iter().find(|x| x.name == name).unwrap().id
+    }
+
+    fn stored_size(h: &Harness<'static, App>, id: i64) -> u64 {
+        h.state().store().unwrap().file_detail(id).unwrap().size
+    }
+
+    /// The editor stays with its file when the selection moves on: Save writes that file and saves its id.
+    #[test]
+    fn the_editor_saves_its_own_file_after_the_selection_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, dir, writer) = setup(tmp.path(), true, false);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        open_editor(&mut h);
+        let (one, two) = (id_of(&h, "bild1.jpg"), id_of(&h, "bild2.jpg"));
+        h.state_mut().lib.open_lightbox(two);
+        step_until(&mut h, "the details of the other file", |h| {
+            h.state().lib.detail.as_ref().is_some_and(|d| d.id == two)
+        });
+        h.run();
+        type_into(&mut h, "Title", "Brunnen");
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        step_until(&mut h, "the index", |h| stored_size(h, one) == 1);
+        assert_eq!(writer.writes(), [(dir.join("bild1.jpg"), title_edit("Brunnen"))]);
+        assert_eq!(stored_size(&h, two), 100, "the other file is untouched");
+    }
+
+    #[test]
+    fn the_edit_button_waits_while_another_edit_window_is_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = setup(tmp.path(), true, false);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Edit 3 files").click();
+        h.run();
+        assert!(h.state().editing.batch.is_some());
+        let edit = edit_button(&h).unwrap();
+        assert!(
+            edit.accesskit_node().is_disabled(),
+            "not while the window for several is open"
+        );
+        assert!(h.query_all_by_label("Another edit window is open").count() > 0);
+    }
+
+    /// Adds `bild3.png` to the sample folder in the index (no file: it is never written).
+    fn add_png(h: &mut Harness<'static, App>) {
+        let store = h.state().store().unwrap().clone();
+        let root = store.roots().unwrap()[0].id;
+        let png = ScannedFile {
+            rel_path: "bild3.png".into(),
+            name: "bild3.png".into(),
+            ext: "png".into(),
+            kind: FileKind::Image,
+            size: 100,
+            mtime: 1_700_000_100,
+        };
+        store.upsert_scanned(root, &[png]).unwrap();
+        store.update_root_count(root).unwrap();
+        h.state_mut().refresh_library();
+        step_until(h, "four files", |h| h.query_by_label("Hits: 4").is_some());
+        h.run();
+    }
+
+    /// Ctrl+A and "Edit N files".
+    fn open_batch(h: &mut Harness<'static, App>, n: usize) {
+        let name = h.state().lib.results.hits[0].name.clone();
+        h.get_by_role_and_label(Role::Button, &name).click();
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run();
+        h.get_by_role_and_label(Role::Button, &format!("Edit {n} files"))
+            .click();
+        h.run();
+        assert!(h.state().editing.batch.is_some(), "the window for several files");
+    }
+
+    fn batch_phase(h: &Harness<'static, App>) -> Option<BatchPhase> {
+        h.state().editing.batch.as_ref().map(|b| b.phase)
+    }
+
+    #[test]
+    fn the_batch_button_needs_edit_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = setup(tmp.path(), false, false);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run();
+        assert!(
+            h.query_all_by_label("3 selected").count() > 0,
+            "selecting works without edit mode"
+        );
+        assert!(h.query_by_label("Edit 3 files").is_none());
+    }
+
+    #[test]
+    fn apply_writes_one_edit_per_jpeg_skips_the_rest_and_searches_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, dir, writer) = setup(tmp.path(), true, false);
+        add_png(&mut h);
+        open_batch(&mut h, 4);
+        type_into(&mut h, "Title", "Brunnen");
+        type_into(&mut h, "Keywords: add", "Rom, Trevi");
+        type_into(&mut h, "Persons: remove", "Anna");
+        h.get_by_role_and_label(Role::Button, "Apply").click();
+        h.run();
+        assert!(
+            h.query_by_label("Change 4 files? (1 of them skipped: not JPEG / offline)")
+                .is_some(),
+            "asks first"
+        );
+        assert!(writer.calls().is_empty(), "nothing written before the answer");
+        h.get_by_role_and_label(Role::Button, "Yes").click();
+        step_until(&mut h, "the summary", |h| batch_phase(h) == Some(BatchPhase::Finished));
+        h.run();
+        assert!(h.query_by_label("3 changed, 1 skipped, 0 failed").is_some());
+        let edit = Edit {
+            texts: vec![(TextField::Title, Some("Brunnen".into()))],
+            lists: vec![
+                (
+                    ListField::Keywords,
+                    ListEdit::Change {
+                        add: vec!["Rom".into(), "Trevi".into()],
+                        remove: vec![],
+                    },
+                ),
+                (
+                    ListField::Persons,
+                    ListEdit::Change {
+                        add: vec![],
+                        remove: vec!["Anna".into()],
+                    },
+                ),
+            ],
+        };
+        let mut written = writer.writes();
+        written.sort_by(|a, b| a.0.cmp(&b.0));
+        let expected: Vec<(PathBuf, Edit)> = (0..3)
+            .map(|i| (dir.join(format!("bild{i}.jpg")), edit.clone()))
+            .collect();
+        assert_eq!(written, expected, "one edit per JPEG, no check of its own");
+        assert!(
+            writer.calls().iter().all(|c| matches!(c, WriterCall::Write(..))),
+            "the write checks the file itself"
+        );
+        let ids: Vec<i64> = (0..3).map(|i| id_of(&h, &format!("bild{i}.jpg"))).collect();
+        step_until(&mut h, "the index", |h| ids.iter().all(|id| stored_size(h, *id) == 1));
+        assert_eq!(stored_size(&h, id_of(&h, "bild3.png")), 100, "skipped");
+        assert!(
+            h.state().lib.status.is_none(),
+            "no notice per file: the window shows the summary"
+        );
+        h.get_by_role_and_label(Role::Button, "Close").click();
+        h.run();
+        assert!(!h.state().editing.is_open());
+    }
+
+    #[test]
+    fn failures_are_listed_with_the_file_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, writer) = setup(tmp.path(), true, false);
+        writer.fail_writes(Some(EditError::ReadOnly));
+        open_batch(&mut h, 3);
+        type_into(&mut h, "Title", "Brunnen");
+        h.get_by_role_and_label(Role::Button, "Apply").click();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Yes").click();
+        step_until(&mut h, "the summary", |h| batch_phase(h) == Some(BatchPhase::Finished));
+        h.run();
+        assert!(h.query_by_label("0 changed, 0 skipped, 3 failed").is_some());
+        assert!(
+            h.query_by_label("bild1.jpg: The file or its folder is read-only")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn an_invalid_value_blocks_apply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = setup(tmp.path(), true, false);
+        open_batch(&mut h, 3);
+        h.get_by_label("Creator & rights").click();
+        h.run();
+        type_into(&mut h, "Urgency", "9");
+        assert!(
+            h.get_by_role_and_label(Role::Button, "Apply")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(h.query_by_label("Creator & rights (1)").is_some());
+    }
+
+    /// Records like [`RecordingWriter`], but each write waits for the test to let it finish.
+    struct GatedWriter {
+        inner: RecordingWriter,
+        gate: Mutex<Receiver<()>>,
+    }
+
+    impl Writer for GatedWriter {
+        fn check(&self, path: &Path) -> Result<(), EditError> {
+            self.inner.check(path)
+        }
+
+        fn write(&self, path: &Path, edit: &Edit) -> Result<Written, EditError> {
+            let result = self.inner.write(path, edit);
+            let _ = self.gate.lock().unwrap().recv();
+            result
+        }
+    }
+
+    #[test]
+    fn cancel_stops_after_the_file_being_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = setup(tmp.path(), true, false);
+        let (release, gate): (Sender<()>, Receiver<()>) = std::sync::mpsc::channel();
+        let writer = Arc::new(GatedWriter {
+            inner: RecordingWriter::default(),
+            gate: Mutex::new(gate),
+        });
+        h.state_mut().set_edit_writer(writer.clone());
+        open_batch(&mut h, 3);
+        type_into(&mut h, "Title", "Brunnen");
+        h.get_by_role_and_label(Role::Button, "Apply").click();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Yes").click();
+        step_until(&mut h, "the first write", |_| writer.inner.writes().len() == 1);
+        h.step();
+        assert!(h.query_by_label("0 of 3").is_some(), "the progress");
+        h.get_by_role_and_label(Role::Button, "Cancel").click();
+        h.step();
+        release.send(()).unwrap();
+        step_until(&mut h, "the summary", |h| batch_phase(h) == Some(BatchPhase::Finished));
+        h.run();
+        assert!(h.query_by_label("1 changed, 2 skipped, 0 failed").is_some());
+        assert_eq!(writer.inner.writes().len(), 1, "no further file");
     }
 }
