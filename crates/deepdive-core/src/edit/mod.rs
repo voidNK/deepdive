@@ -334,8 +334,21 @@ impl Edit {
     }
 
     /// Checks the values with a format: urgency a single digit 1–8, IPTC creation date `YYYY`, `YYYY-MM` or `YYYY-MM-DD`.
+    /// Control characters other than tab, CR and LF are refused in every written value (not allowed in XML 1.0).
     /// Empty values are fine (they clear the field).
     pub fn validate(&self) -> Result<(), EditError> {
+        let written = self
+            .texts
+            .iter()
+            .filter_map(|(_, v)| v.as_deref())
+            .chain(self.lists.iter().flat_map(|(_, e)| match e {
+                ListEdit::Replace(v) | ListEdit::Change { add: v, .. } => v.iter().map(String::as_str),
+            }));
+        for v in written {
+            if v.chars().any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r')) {
+                return Err(EditError::Invalid(format!("control character in {v:?}")));
+            }
+        }
         for (field, value) in &self.texts {
             let Some(v) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
                 continue;
@@ -512,6 +525,43 @@ mod tests {
     #[test]
     fn other_text_fields_are_free() {
         assert_eq!(text(TextField::Title, "anything 9").validate(), Ok(()));
+        assert_eq!(text(TextField::Description, "tab\there\r\nline").validate(), Ok(()));
+    }
+
+    #[test]
+    fn control_characters_are_rejected() {
+        // not allowed in XML 1.0: strict XMP readers would reject the whole packet
+        for bad in ["a\u{1}b", "\u{8}", "x\u{b}", "\u{c}", "a\u{1f}", "\u{0}"] {
+            assert!(
+                matches!(text(TextField::Title, bad).validate(), Err(EditError::Invalid(_))),
+                "{bad:?}"
+            );
+        }
+        for lists in [
+            ListEdit::Replace(strings(&["ok", "a\u{1}b"])),
+            ListEdit::Change {
+                add: strings(&["a\u{1}b"]),
+                remove: vec![],
+            },
+        ] {
+            let e = Edit {
+                lists: vec![(ListField::Keywords, lists)],
+                ..Edit::default()
+            };
+            assert!(matches!(e.validate(), Err(EditError::Invalid(_))));
+        }
+        // items only removed are never written
+        let e = Edit {
+            lists: vec![(
+                ListField::Keywords,
+                ListEdit::Change {
+                    add: vec![],
+                    remove: strings(&["a\u{1}b"]),
+                },
+            )],
+            ..Edit::default()
+        };
+        assert_eq!(e.validate(), Ok(()));
     }
 
     #[test]
@@ -712,6 +762,22 @@ mod tests {
             let exif_seg = segment(0xE1, &[b"Exif\0\0".as_slice(), &exif()].concat());
             assert!(out.starts_with(&[&[0xFF, 0xD8][..], &exif_seg].concat()));
             assert_eq!(tail(&out), tail(&data));
+        }
+
+        #[test]
+        fn multilingual_title_keeps_its_languages_and_control_characters_are_refused() {
+            let de = "<rdf:li xml:lang=\"de\">Deutscher Titel</rdf:li>";
+            let x = xmp_packet(&format!(
+                "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Alt</rdf:li>{de}</rdf:Alt></dc:title>"
+            ));
+            let data = jpeg(Some(&exif()), None, Some(&x), 100);
+            let out = edit_jpeg_bytes(&data, &edit(&[(TextField::Title, Some("Neu"))], vec![])).unwrap();
+            assert!(String::from_utf8_lossy(&out).contains(&format!(
+                "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Neu</rdf:li>{de}</rdf:Alt></dc:title>"
+            )));
+            assert_eq!(extract_jpeg_bytes(&out).unwrap().meta.title.as_deref(), Some("Neu"));
+            let bad = edit(&[(TextField::Title, Some("a\u{1}b"))], vec![]);
+            assert!(matches!(edit_jpeg_bytes(&data, &bad), Err(EditError::Invalid(_))));
         }
 
         #[test]
