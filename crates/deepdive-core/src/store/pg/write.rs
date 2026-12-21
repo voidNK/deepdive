@@ -67,6 +67,19 @@ fn meta_cells(m: &MediaMeta) -> Row {
         t(&m.country),
         t(&m.country_code),
         t(&m.event),
+        t(&m.description_writer),
+        t(&m.usage_terms),
+        t(&m.copyright_owner),
+        t(&m.creator_contact),
+        t(&m.genre),
+        t(&m.scene_codes),
+        t(&m.subject_codes),
+        t(&m.organisations),
+        t(&m.location_shown),
+        t(&m.location_created),
+        t(&m.digital_source_type),
+        t(&m.model_release),
+        t(&m.property_release),
     ]
 }
 

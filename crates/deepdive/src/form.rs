@@ -473,6 +473,8 @@ impl SearchForm {
             only_errors: self.only_errors,
             sort: self.sort,
             sort_desc: self.sort_desc,
+            // the new IPTC filters (title, copyright, ..., max_urgency, iptc_created_*) are wired to the form in Task 3
+            ..Query::default()
         })
     }
 

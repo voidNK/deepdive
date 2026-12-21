@@ -4,7 +4,7 @@
 use anyhow::{Result, bail};
 
 /// Current schema version; stored in `schema_version`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
@@ -46,6 +46,41 @@ pub const MIGRATIONS: &[Migration] = &[
         postgres: &[
             "ALTER TABLE file ADD COLUMN IF NOT EXISTS mark_stars BIGINT",
             "ALTER TABLE file ADD COLUMN IF NOT EXISTS mark_color TEXT",
+        ],
+        rebuild_fts: false,
+    },
+    // 4: 13 more IPTC text fields (part of the metadata; the files are read again by the newer extractor)
+    Migration {
+        to: 4,
+        sqlite: &[
+            "ALTER TABLE file ADD COLUMN description_writer TEXT",
+            "ALTER TABLE file ADD COLUMN usage_terms TEXT",
+            "ALTER TABLE file ADD COLUMN copyright_owner TEXT",
+            "ALTER TABLE file ADD COLUMN creator_contact TEXT",
+            "ALTER TABLE file ADD COLUMN genre TEXT",
+            "ALTER TABLE file ADD COLUMN scene_codes TEXT",
+            "ALTER TABLE file ADD COLUMN subject_codes TEXT",
+            "ALTER TABLE file ADD COLUMN organisations TEXT",
+            "ALTER TABLE file ADD COLUMN location_shown TEXT",
+            "ALTER TABLE file ADD COLUMN location_created TEXT",
+            "ALTER TABLE file ADD COLUMN digital_source_type TEXT",
+            "ALTER TABLE file ADD COLUMN model_release TEXT",
+            "ALTER TABLE file ADD COLUMN property_release TEXT",
+        ],
+        postgres: &[
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS description_writer TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS usage_terms TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS copyright_owner TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS creator_contact TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS genre TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS scene_codes TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS subject_codes TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS organisations TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS location_shown TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS location_created TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS digital_source_type TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS model_release TEXT",
+            "ALTER TABLE file ADD COLUMN IF NOT EXISTS property_release TEXT",
         ],
         rebuild_fts: false,
     },
@@ -131,7 +166,10 @@ pub fn ddl(d: Dialect) -> Vec<String> {
              title TEXT, headline TEXT, description TEXT, creator TEXT, creator_title TEXT, copyright TEXT, \
              credit TEXT, source TEXT, category TEXT, instructions TEXT, job_id TEXT, urgency {int}, \
              iptc_created TEXT, rating {int}, sublocation TEXT, city TEXT, region TEXT, country TEXT, \
-             country_code TEXT, event TEXT, location TEXT, mark_stars {int}, mark_color TEXT, \
+             country_code TEXT, event TEXT, description_writer TEXT, usage_terms TEXT, copyright_owner TEXT, \
+             creator_contact TEXT, genre TEXT, scene_codes TEXT, subject_codes TEXT, organisations TEXT, \
+             location_shown TEXT, location_created TEXT, digital_source_type TEXT, model_release TEXT, \
+             property_release TEXT, location TEXT, mark_stars {int}, mark_color TEXT, \
              UNIQUE (root_id, rel_path))"
         ),
         format!(

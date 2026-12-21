@@ -314,6 +314,19 @@ fn meta_values(m: &MediaMeta) -> Vec<&dyn ToSql> {
         &m.country,
         &m.country_code,
         &m.event,
+        &m.description_writer,
+        &m.usage_terms,
+        &m.copyright_owner,
+        &m.creator_contact,
+        &m.genre,
+        &m.scene_codes,
+        &m.subject_codes,
+        &m.organisations,
+        &m.location_shown,
+        &m.location_created,
+        &m.digital_source_type,
+        &m.model_release,
+        &m.property_release,
     ]
 }
 
@@ -360,6 +373,19 @@ fn meta_from_row(r: &rusqlite::Row, o: usize) -> rusqlite::Result<MediaMeta> {
         country: r.get(o + 38)?,
         country_code: r.get(o + 39)?,
         event: r.get(o + 40)?,
+        description_writer: r.get(o + 41)?,
+        usage_terms: r.get(o + 42)?,
+        copyright_owner: r.get(o + 43)?,
+        creator_contact: r.get(o + 44)?,
+        genre: r.get(o + 45)?,
+        scene_codes: r.get(o + 46)?,
+        subject_codes: r.get(o + 47)?,
+        organisations: r.get(o + 48)?,
+        location_shown: r.get(o + 49)?,
+        location_created: r.get(o + 50)?,
+        digital_source_type: r.get(o + 51)?,
+        model_release: r.get(o + 52)?,
+        property_release: r.get(o + 53)?,
     })
 }
 
@@ -413,6 +439,12 @@ const FTS_INSERT: &str = "INSERT INTO file_fts (rowid, name, title, headline, de
      TRIM(COALESCE(event, '') || ' ' || COALESCE(creator, '') || ' ' || COALESCE(creator_title, '') || ' ' || \
      COALESCE(copyright, '') || ' ' || COALESCE(credit, '') || ' ' || COALESCE(source, '') || ' ' || \
      COALESCE(category, '') || ' ' || COALESCE(instructions, '') || ' ' || COALESCE(job_id, '') || ' ' || \
+     COALESCE(description_writer, '') || ' ' || COALESCE(usage_terms, '') || ' ' || \
+     COALESCE(copyright_owner, '') || ' ' || COALESCE(creator_contact, '') || ' ' || COALESCE(genre, '') || ' ' || \
+     COALESCE(scene_codes, '') || ' ' || COALESCE(subject_codes, '') || ' ' || COALESCE(organisations, '') || ' ' || \
+     COALESCE(location_shown, '') || ' ' || COALESCE(location_created, '') || ' ' || \
+     COALESCE(digital_source_type, '') || ' ' || COALESCE(model_release, '') || ' ' || \
+     COALESCE(property_release, '') || ' ' || \
      COALESCE((SELECT group_concat(c.category, ' ') FROM file_category c WHERE c.file_id = file.id), '')) \
      FROM file WHERE id = ?1";
 
@@ -1540,6 +1572,7 @@ mod tests {
                  UPDATE schema_version SET version = 1;",
             )
             .unwrap();
+        drop_schema_4_columns(&p);
         let s = SqliteStore::open(&p).unwrap();
         assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         let q = Query {
@@ -1552,6 +1585,62 @@ mod tests {
             s.count_for_test("SELECT COUNT(*) FROM file_fts WHERE file_fts MATCH 'perez'"),
             1
         );
+    }
+
+    /// The 13 IPTC columns of schema 4 (the `META_COLS` after the original 41), removed again.
+    fn drop_schema_4_columns(p: &std::path::Path) {
+        let c = Connection::open(p).unwrap();
+        for col in &META_COLS[41..] {
+            c.execute_batch(&format!("ALTER TABLE file DROP COLUMN {col}")).unwrap();
+        }
+    }
+
+    #[test]
+    fn upgrade_from_schema_3_adds_empty_iptc_columns_and_keeps_marks() {
+        let d = tempdir().unwrap();
+        let p = d.path().join("v3.sqlite");
+        let media = d.path().join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let m = Mark {
+            stars: Some(4),
+            color: Some(crate::model::MarkColor::Red),
+        };
+        let id = {
+            let s = SqliteStore::open(&p).unwrap();
+            let a = s.create_space("A").unwrap();
+            let FolderAdded::NewRoot(r) = s.add_folder(a, &media).unwrap() else {
+                panic!()
+            };
+            s.upsert_scanned(r, &[sf("a.jpg", 1)]).unwrap();
+            let id = id_of(&s, r, "a.jpg");
+            s.set_mark(id, m).unwrap();
+            id
+        };
+        // a schema 3 index: marks, but not the 13 IPTC columns
+        drop_schema_4_columns(&p);
+        Connection::open(&p)
+            .unwrap()
+            .execute_batch("UPDATE schema_version SET version = 3")
+            .unwrap();
+        let s = SqliteStore::open(&p).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 4);
+        let page = Page { offset: 0, limit: 10 };
+        let hits = s.search(&Query::default(), page).unwrap().hits;
+        assert_eq!((hits.len(), hits[0].mark), (1, m));
+        let d = s.file_detail(id).unwrap();
+        assert_eq!(
+            (d.meta.usage_terms, d.meta.location_shown, d.meta.property_release),
+            (None, None, None)
+        );
+        // the new columns work after the upgrade
+        let mut e = Extracted::default();
+        e.meta.usage_terms = Some("Nur Redaktion".into());
+        s.save_extracted(&[(id, Ok(e))]).unwrap();
+        assert_eq!(
+            s.file_detail(id).unwrap().meta.usage_terms.as_deref(),
+            Some("Nur Redaktion")
+        );
+        assert_eq!(s.search(&Query::default(), page).unwrap().hits[0].mark, m);
     }
 
     #[test]
@@ -1577,8 +1666,9 @@ mod tests {
                  UPDATE schema_version SET version = 2;",
             )
             .unwrap();
+        drop_schema_4_columns(&p);
         let s = SqliteStore::open(&p).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 3);
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         let page = Page { offset: 0, limit: 10 };
         let hits = s.search(&Query::default(), page).unwrap().hits;
         assert_eq!(hits.len(), 1);

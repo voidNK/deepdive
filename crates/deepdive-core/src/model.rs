@@ -254,6 +254,19 @@ pub struct MediaMeta {
     pub country: Option<String>,
     pub country_code: Option<String>,
     pub event: Option<String>,
+    pub description_writer: Option<String>,
+    pub usage_terms: Option<String>,
+    pub copyright_owner: Option<String>,
+    pub creator_contact: Option<String>,
+    pub genre: Option<String>,
+    pub scene_codes: Option<String>,
+    pub subject_codes: Option<String>,
+    pub organisations: Option<String>,
+    pub location_shown: Option<String>,
+    pub location_created: Option<String>,
+    pub digital_source_type: Option<String>,
+    pub model_release: Option<String>,
+    pub property_release: Option<String>,
 }
 
 #[derive(Default, Clone, Debug)]

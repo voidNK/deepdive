@@ -90,6 +90,10 @@ macro_rules! contract_test_list {
                 marks_are_saved_and_survive_reindex,
                 search_filters_by_mark,
                 search_hides_raw_files,
+                new_iptc_fields_roundtrip_and_are_overwritten,
+                search_filters_by_every_iptc_text_field,
+                search_filters_by_urgency_and_iptc_date,
+                fulltext_finds_the_new_iptc_text,
                 save_extracted_roundtrip,
                 save_error_sets_state_and_message,
                 nul_text_in_one_file_does_not_block_the_batch,
@@ -591,6 +595,192 @@ pub(crate) mod store_cases {
             }),
             vec!["a.jpg", "d.mp4"]
         );
+    }
+
+    /// Sets all 20 IPTC text columns that have an own filter (7 older, 13 of schema 4) to texts containing `v`.
+    fn fill_iptc_text(m: &mut crate::model::MediaMeta, v: &str) {
+        macro_rules! set {
+            ($($f:ident),*) => {$( m.$f = Some(format!("{} {}", stringify!($f), v)); )*};
+        }
+        set!(
+            title,
+            headline,
+            copyright,
+            creator_title,
+            instructions,
+            country_code,
+            description_writer,
+            usage_terms,
+            copyright_owner,
+            creator_contact,
+            genre,
+            scene_codes,
+            subject_codes,
+            organisations,
+            location_shown,
+            location_created,
+            digital_source_type,
+            model_release,
+            property_release
+        );
+    }
+
+    fn names_of(s: &dyn Store, q: &crate::query::Query) -> Vec<String> {
+        let mut v: Vec<_> = s
+            .search(q, crate::query::Page { offset: 0, limit: 50 })
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.name)
+            .collect();
+        v.sort();
+        v
+    }
+
+    pub(crate) fn new_iptc_fields_roundtrip_and_are_overwritten(h: &dyn Harness) {
+        let s = h.store();
+        let (r, _d) = root(h);
+        s.upsert_scanned(r, &[sf("a.jpg", 1)]).unwrap();
+        let id = id_of(s, r, "a.jpg");
+        let mut e = Extracted::default();
+        fill_iptc_text(&mut e.meta, "eins");
+        s.save_extracted(&[(id, Ok(e.clone()))]).unwrap();
+        assert_eq!(s.file_detail(id).unwrap().meta, e.meta);
+        let m = s.file_detail(id).unwrap().meta;
+        assert_eq!(m.usage_terms.as_deref(), Some("usage_terms eins"));
+        assert_eq!(m.property_release.as_deref(), Some("property_release eins"));
+        // read again: the new values replace the old ones, missing ones are cleared; the mark stays
+        let mark = crate::model::Mark {
+            stars: Some(3),
+            color: None,
+        };
+        s.set_mark(id, mark).unwrap();
+        let mut e2 = Extracted::default();
+        e2.meta.genre = Some("neu".into());
+        s.save_extracted(&[(id, Ok(e2.clone()))]).unwrap();
+        assert_eq!(s.file_detail(id).unwrap().meta, e2.meta);
+        let q = crate::query::Query {
+            min_mark_stars: Some(3),
+            ..Default::default()
+        };
+        assert_eq!(names_of(s, &q), vec!["a.jpg"]);
+    }
+
+    pub(crate) fn search_filters_by_every_iptc_text_field(h: &dyn Harness) {
+        use crate::query::Query;
+        let s = h.store();
+        let (r, _d) = root(h);
+        s.upsert_scanned(r, &[sf("a.jpg", 1), sf("b.jpg", 1), sf("c.jpg", 1)])
+            .unwrap();
+        let (a, b) = (id_of(s, r, "a.jpg"), id_of(s, r, "b.jpg"));
+        let (mut ea, mut eb) = (Extracted::default(), Extracted::default());
+        fill_iptc_text(&mut ea.meta, "Alpha Wert");
+        fill_iptc_text(&mut eb.meta, "Beta Wert");
+        ea.categories = vec!["Sport Alpha".into()];
+        eb.categories = vec!["Politik Beta".into()];
+        s.save_extracted(&[(a, Ok(ea)), (b, Ok(eb))]).unwrap();
+        macro_rules! check {
+            ($($f:ident),*) => {$(
+                let q = |v: &str| Query { $f: Some(v.into()), ..Default::default() };
+                assert_eq!(names_of(s, &q("aLPHA")), vec!["a.jpg"], stringify!($f));
+                assert_eq!(names_of(s, &q("BETA wert")), vec!["b.jpg"], stringify!($f));
+                assert_eq!(names_of(s, &q("wert")), vec!["a.jpg", "b.jpg"], stringify!($f));
+                assert!(names_of(s, &q("gamma")).is_empty(), stringify!($f));
+            )*};
+        }
+        check!(
+            title,
+            headline,
+            copyright,
+            creator_title,
+            instructions,
+            country_code,
+            description_writer,
+            usage_terms,
+            copyright_owner,
+            creator_contact,
+            genre,
+            scene_codes,
+            subject_codes,
+            organisations,
+            location_shown,
+            location_created,
+            digital_source_type,
+            model_release,
+            property_release
+        );
+        // supplemental categories are looked up in the category list
+        let sc = |v: &str| Query {
+            supplemental_category: Some(v.into()),
+            ..Default::default()
+        };
+        assert_eq!(names_of(s, &sc("SPORT")), vec!["a.jpg"]);
+        assert_eq!(names_of(s, &sc("beta")), vec!["b.jpg"]);
+        assert!(names_of(s, &sc("gamma")).is_empty());
+    }
+
+    pub(crate) fn search_filters_by_urgency_and_iptc_date(h: &dyn Harness) {
+        use crate::query::Query;
+        let d = |y, m, dd| chrono::NaiveDate::from_ymd_opt(y, m, dd).unwrap();
+        let s = h.store();
+        let (r, _d) = root(h);
+        let files = [
+            ("u2.jpg", Some(2), Some("2024-03-10")),
+            ("u5.jpg", Some(5), Some("2024-03-11T23:59:59")),
+            ("u8.jpg", Some(8), Some("2024-03-12T00:00:00+01:00")),
+            ("none.jpg", None, None),
+        ];
+        s.upsert_scanned(r, &files.map(|f| sf(f.0, 1))).unwrap();
+        for (name, urgency, created) in files {
+            let mut e = Extracted::default();
+            e.meta.urgency = urgency;
+            e.meta.iptc_created = created.map(Into::into);
+            s.save_extracted(&[(id_of(s, r, name), Ok(e))]).unwrap();
+        }
+        let urg = |n| Query {
+            max_urgency: Some(n),
+            ..Default::default()
+        };
+        assert_eq!(names_of(s, &urg(3)), vec!["u2.jpg"]);
+        assert_eq!(names_of(s, &urg(5)), vec!["u2.jpg", "u5.jpg"]);
+        assert_eq!(names_of(s, &urg(8)), vec!["u2.jpg", "u5.jpg", "u8.jpg"]);
+        let range = |from, to| Query {
+            iptc_created_from: from,
+            iptc_created_to: to,
+            ..Default::default()
+        };
+        assert_eq!(
+            names_of(s, &range(Some(d(2024, 3, 11)), Some(d(2024, 3, 11)))),
+            vec!["u5.jpg"]
+        );
+        assert_eq!(
+            names_of(s, &range(Some(d(2024, 3, 11)), None)),
+            vec!["u5.jpg", "u8.jpg"]
+        );
+        assert_eq!(names_of(s, &range(None, Some(d(2024, 3, 10)))), vec!["u2.jpg"]);
+        assert_eq!(
+            names_of(s, &range(Some(d(2024, 3, 10)), Some(d(2024, 3, 12)))),
+            vec!["u2.jpg", "u5.jpg", "u8.jpg"]
+        );
+        assert!(names_of(s, &range(Some(d(2025, 1, 1)), None)).is_empty());
+    }
+
+    pub(crate) fn fulltext_finds_the_new_iptc_text(h: &dyn Harness) {
+        use crate::query::Query;
+        let s = h.store();
+        let (r, _d) = root(h);
+        s.upsert_scanned(r, &[sf("a.jpg", 1), sf("b.jpg", 1)]).unwrap();
+        let mut e = Extracted::default();
+        e.meta.usage_terms = Some("Nur fuer Redaktionszwecke".into());
+        e.meta.location_shown = Some("Forum, Rom; Paris".into());
+        s.save_extracted(&[(id_of(s, r, "a.jpg"), Ok(e))]).unwrap();
+        let t = |v: &str| Query {
+            text: Some(v.into()),
+            ..Default::default()
+        };
+        assert_eq!(names_of(s, &t("redaktionszwecke")), vec!["a.jpg"]);
+        assert_eq!(names_of(s, &t("PARIS")), vec!["a.jpg"]);
+        assert!(names_of(s, &t("london")).is_empty());
     }
 
     pub(crate) fn search_filters_by_mark(h: &dyn Harness) {

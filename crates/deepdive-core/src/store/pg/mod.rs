@@ -364,7 +364,7 @@ pub(crate) fn fts_document(parts: &[Option<&str>]) -> String {
 
 /// Replaces the `file_fts` rows of `ids` from the current file/keyword/person data — the same fields as SQLite's
 /// `FTS_INSERT`: name, title, headline, description, keywords, persons, place and the other IPTC text fields
-/// (event, creator, copyright, credit, source, category, instructions, job id).
+/// (event, creator, copyright, credit, source, category, instructions, job id, and the 13 newer IPTC text fields).
 pub(crate) fn rebuild_fts(tx: &mut Transaction, ids: &[FileId]) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
@@ -376,6 +376,9 @@ pub(crate) fn rebuild_fts(tx: &mut Transaction, ids: &[FileId]) -> Result<()> {
          (SELECT string_agg(p.name, ' ' ORDER BY p.id) FROM file_person p WHERE p.file_id = f.id), \
          f.sublocation, f.city, f.region, f.country, f.location, \
          f.event, f.creator, f.creator_title, f.copyright, f.credit, f.source, f.category, f.instructions, f.job_id, \
+         f.description_writer, f.usage_terms, f.copyright_owner, f.creator_contact, f.genre, f.scene_codes, \
+         f.subject_codes, f.organisations, f.location_shown, f.location_created, f.digital_source_type, \
+         f.model_release, f.property_release, \
          (SELECT string_agg(c.category, ' ' ORDER BY c.id) FROM file_category c WHERE c.file_id = f.id) \
          FROM file f WHERE f.id = ANY($1)",
         &[&ids],
@@ -1152,6 +1155,7 @@ mod tests {
         first.exec_for_test("UPDATE file_fts SET doc = to_tsvector('simple', 'a jpg')");
         first.exec_for_test("ALTER TABLE file DROP COLUMN mark_stars");
         first.exec_for_test("ALTER TABLE file DROP COLUMN mark_color");
+        drop_schema_4_columns(&first);
         first.exec_for_test("UPDATE schema_version SET version = 1");
         drop(first);
         let s = PgStore::connect_url(&url, &schema, SslMode::Disable).unwrap();
@@ -1162,6 +1166,56 @@ mod tests {
         };
         let page = crate::query::Page { offset: 0, limit: 10 };
         assert_eq!(s.search(&q, page).unwrap().hits.len(), 1);
+    }
+
+    /// The 13 IPTC columns of schema 4 (the `META_COLS` after the original 41), removed again.
+    fn drop_schema_4_columns(s: &PgStore) {
+        for col in &crate::store::META_COLS[41..] {
+            s.exec_for_test(&format!("ALTER TABLE file DROP COLUMN {col}"));
+        }
+    }
+
+    #[test]
+    fn upgrade_from_schema_3_adds_empty_iptc_columns_and_keeps_marks() {
+        let Some(url) = pg_test_url() else { return };
+        let schema = format!("dd_test_{}", uuid::Uuid::new_v4().simple());
+        let _guard = Cleanup::new(&url, &[&format!("DROP SCHEMA IF EXISTS {schema} CASCADE")]);
+        let media = tempfile::tempdir().unwrap();
+        let first = PgStore::connect_url(&url, &schema, SslMode::Disable).unwrap();
+        let a = first.create_space("A").unwrap();
+        let FolderAdded::NewRoot(r) = first.add_folder(a, media.path()).unwrap() else {
+            panic!()
+        };
+        first.upsert_scanned(r, &[sf("a.jpg", 1)]).unwrap();
+        let id = id_of(&first, r, "a.jpg");
+        let m = Mark {
+            stars: Some(4),
+            color: Some(crate::model::MarkColor::Red),
+        };
+        first.set_mark(id, m).unwrap();
+        // a schema 3 index: marks, but not the 13 IPTC columns
+        drop_schema_4_columns(&first);
+        first.exec_for_test("UPDATE schema_version SET version = 3");
+        drop(first);
+        let s = PgStore::connect_url(&url, &schema, SslMode::Disable).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 4);
+        let page = crate::query::Page { offset: 0, limit: 10 };
+        let hits = s.search(&crate::query::Query::default(), page).unwrap().hits;
+        assert_eq!((hits.len(), hits[0].mark), (1, m));
+        let d = s.file_detail(id).unwrap();
+        assert_eq!(
+            (d.meta.usage_terms, d.meta.location_shown, d.meta.property_release),
+            (None, None, None)
+        );
+        // the new columns work after the upgrade
+        let mut e = Extracted::default();
+        e.meta.usage_terms = Some("Nur Redaktion".into());
+        s.save_extracted(&[(id, Ok(e))]).unwrap();
+        assert_eq!(
+            s.file_detail(id).unwrap().meta.usage_terms.as_deref(),
+            Some("Nur Redaktion")
+        );
+        assert_eq!(s.search(&crate::query::Query::default(), page).unwrap().hits[0].mark, m);
     }
 
     #[test]
@@ -1179,10 +1233,11 @@ mod tests {
         // a schema 2 index: no mark columns
         first.exec_for_test("ALTER TABLE file DROP COLUMN mark_stars");
         first.exec_for_test("ALTER TABLE file DROP COLUMN mark_color");
+        drop_schema_4_columns(&first);
         first.exec_for_test("UPDATE schema_version SET version = 2");
         drop(first);
         let s = PgStore::connect_url(&url, &schema, SslMode::Disable).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 3);
+        assert_eq!(s.schema_version().unwrap(), crate::store::SCHEMA_VERSION);
         let page = crate::query::Page { offset: 0, limit: 10 };
         let hits = s.search(&crate::query::Query::default(), page).unwrap().hits;
         assert_eq!(hits.len(), 1);

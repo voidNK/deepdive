@@ -70,7 +70,7 @@ pub(crate) fn file_stats_sql() -> String {
 }
 
 /// Typed `MediaMeta` columns of `file`, in the order of each backend's row conversion.
-pub(crate) const META_COLS: [&str; 41] = [
+pub(crate) const META_COLS: [&str; 54] = [
     "taken_at",
     "taken_utc",
     "make",
@@ -112,6 +112,19 @@ pub(crate) const META_COLS: [&str; 41] = [
     "country",
     "country_code",
     "event",
+    "description_writer",
+    "usage_terms",
+    "copyright_owner",
+    "creator_contact",
+    "genre",
+    "scene_codes",
+    "subject_codes",
+    "organisations",
+    "location_shown",
+    "location_created",
+    "digital_source_type",
+    "model_release",
+    "property_release",
 ];
 
 /// Text stored in `root.status`.

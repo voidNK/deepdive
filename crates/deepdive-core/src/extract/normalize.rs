@@ -291,6 +291,19 @@ struct IptcFields {
     country: Option<String>,
     country_code: Option<String>,
     event: Option<String>,
+    description_writer: Option<String>,
+    usage_terms: Option<String>,
+    copyright_owner: Option<String>,
+    creator_contact: Option<String>,
+    genre: Option<String>,
+    scene_codes: Option<String>,
+    subject_codes: Option<String>,
+    organisations: Option<String>,
+    location_shown: Option<String>,
+    location_created: Option<String>,
+    digital_source_type: Option<String>,
+    model_release: Option<String>,
+    property_release: Option<String>,
     keywords: Vec<String>,
     persons: Vec<String>,
     categories: Vec<String>,
@@ -311,6 +324,63 @@ fn first(tags: &[RawTag], key: &str) -> Option<String> {
 fn joined(tags: &[RawTag], key: &str) -> Option<String> {
     Some(all(tags, key).join(", ")).filter(|s| !s.is_empty())
 }
+
+/// Non-empty values of the struct fields `fields` below the XMP struct `base`, in the order of `fields`, joined by ", ".
+fn struct_joined(tags: &[RawTag], base: &str, fields: &[&str]) -> Option<String> {
+    let v: Vec<String> = fields
+        .iter()
+        .filter_map(|f| first(tags, &format!("{base}/{f}")))
+        .collect();
+    Some(v.join(", ")).filter(|s| !s.is_empty())
+}
+
+/// Like [`struct_joined`] for an array of structs (one tag per field, items one after the other): an item ends when
+/// one of its fields repeats. The items are joined by "; ".
+fn struct_array_joined(tags: &[RawTag], base: &str, fields: &[&str]) -> Option<String> {
+    let prefix = format!("{base}/");
+    let mut items: Vec<Vec<Option<String>>> = Vec::new();
+    for t in tags {
+        let Some(i) = t
+            .key
+            .strip_prefix(&prefix)
+            .and_then(|f| fields.iter().position(|x| *x == f))
+        else {
+            continue;
+        };
+        let v = t.val_text.trim();
+        if v.is_empty() {
+            continue;
+        }
+        if items.last().is_none_or(|it| it[i].is_some()) {
+            items.push(vec![None; fields.len()]);
+        }
+        if let Some(it) = items.last_mut() {
+            it[i] = Some(v.to_string());
+        }
+    }
+    let items: Vec<String> = items
+        .into_iter()
+        .map(|it| it.into_iter().flatten().collect::<Vec<_>>().join(", "))
+        .collect();
+    Some(items.join("; ")).filter(|s| !s.is_empty())
+}
+
+const CONTACT_FIELDS: [&str; 8] = [
+    "Iptc4xmpCore:CiAdrExtadr",
+    "Iptc4xmpCore:CiAdrCity",
+    "Iptc4xmpCore:CiAdrRegion",
+    "Iptc4xmpCore:CiAdrPcode",
+    "Iptc4xmpCore:CiAdrCtry",
+    "Iptc4xmpCore:CiEmailWork",
+    "Iptc4xmpCore:CiTelWork",
+    "Iptc4xmpCore:CiUrlWork",
+];
+const LOCATION_FIELDS: [&str; 4] = [
+    "Iptc4xmpExt:Sublocation",
+    "Iptc4xmpExt:City",
+    "Iptc4xmpExt:ProvinceState",
+    "Iptc4xmpExt:CountryName",
+];
 
 fn urgency_of(s: Option<String>) -> Option<u8> {
     s.and_then(|s| s.trim().parse::<u8>().ok())
@@ -351,6 +421,9 @@ fn fields_from_iim(t: &[RawTag]) -> IptcFields {
         country_code: first(t, "2:100 CountryCode"),
         keywords: all(t, "2:25 Keywords"),
         categories: all(t, "2:20 SupplementalCategories"),
+        description_writer: first(t, "2:122 Writer-Editor"),
+        genre: first(t, "2:4 ObjectAttributeReference"),
+        subject_codes: joined(t, "2:12 SubjectReference"),
         ..IptcFields::default()
     }
 }
@@ -383,6 +456,19 @@ fn fields_from_xmp(t: &[RawTag]) -> IptcFields {
         keywords: all(t, "dc:subject"),
         persons: all(t, "Iptc4xmpExt:PersonInImage"),
         categories: all(t, "photoshop:SupplementalCategories"),
+        description_writer: first(t, "photoshop:CaptionWriter"),
+        usage_terms: first(t, "xmpRights:UsageTerms"),
+        copyright_owner: joined(t, "plus:CopyrightOwner/plus:CopyrightOwnerName"),
+        creator_contact: struct_joined(t, "Iptc4xmpCore:CreatorContactInfo", &CONTACT_FIELDS),
+        genre: first(t, "Iptc4xmpCore:IntellectualGenre"),
+        scene_codes: joined(t, "Iptc4xmpCore:Scene"),
+        subject_codes: joined(t, "Iptc4xmpCore:SubjectCode"),
+        organisations: joined(t, "Iptc4xmpExt:OrganisationInImageName"),
+        location_shown: struct_array_joined(t, "Iptc4xmpExt:LocationShown", &LOCATION_FIELDS),
+        location_created: struct_array_joined(t, "Iptc4xmpExt:LocationCreated", &LOCATION_FIELDS),
+        digital_source_type: first(t, "Iptc4xmpExt:DigitalSourceType"),
+        model_release: first(t, "plus:ModelReleaseStatus"),
+        property_release: first(t, "plus:PropertyReleaseStatus"),
     }
 }
 
@@ -435,7 +521,20 @@ pub fn apply_iptc_xmp(iim: Option<&Iim>, xmp: &[RawTag], ex: &mut Extracted) {
         region,
         country,
         country_code,
-        event
+        event,
+        description_writer,
+        usage_terms,
+        copyright_owner,
+        creator_contact,
+        genre,
+        scene_codes,
+        subject_codes,
+        organisations,
+        location_shown,
+        location_created,
+        digital_source_type,
+        model_release,
+        property_release
     );
     macro_rules! pick_list {
         ($($f:ident),*) => {$(

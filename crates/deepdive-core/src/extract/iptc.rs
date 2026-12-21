@@ -57,8 +57,10 @@ pub fn parse_irb(irb: &[u8]) -> Result<Iim> {
 
 fn dataset_name(rec: u8, ds: u8) -> Option<&'static str> {
     Some(match (rec, ds) {
+        (2, 4) => "ObjectAttributeReference",
         (2, 5) => "ObjectName",
         (2, 10) => "Urgency",
+        (2, 12) => "SubjectReference",
         (2, 15) => "Category",
         (2, 20) => "SupplementalCategories",
         (2, 25) => "Keywords",
@@ -78,6 +80,7 @@ fn dataset_name(rec: u8, ds: u8) -> Option<&'static str> {
         (2, 115) => "Source",
         (2, 116) => "CopyrightNotice",
         (2, 120) => "Caption-Abstract",
+        (2, 122) => "Writer-Editor",
         _ => return None,
     })
 }

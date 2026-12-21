@@ -25,7 +25,7 @@ pub struct TableSpec {
 
 use ColType::{Blob, Int, Real, Text};
 
-/// Columns of `file`: 13 bookkeeping columns, then the 41 `META_COLS`, then `location` and the two mark columns.
+/// Columns of `file`: 13 bookkeeping columns, then the 54 `META_COLS`, then `location` and the two mark columns.
 pub(crate) const FILE_COLS: &[(&str, ColType)] = &[
     ("id", Int),
     ("root_id", Int),
@@ -81,6 +81,19 @@ pub(crate) const FILE_COLS: &[(&str, ColType)] = &[
     ("country", Text),
     ("country_code", Text),
     ("event", Text),
+    ("description_writer", Text),
+    ("usage_terms", Text),
+    ("copyright_owner", Text),
+    ("creator_contact", Text),
+    ("genre", Text),
+    ("scene_codes", Text),
+    ("subject_codes", Text),
+    ("organisations", Text),
+    ("location_shown", Text),
+    ("location_created", Text),
+    ("digital_source_type", Text),
+    ("model_release", Text),
+    ("property_release", Text),
     ("location", Text),
     ("mark_stars", Int),
     ("mark_color", Text),
@@ -466,6 +479,26 @@ mod tests {
                 if i % 2 == 0 {
                     e.meta.title = Some("Urlaub am Meer".into());
                     e.keywords = vec!["Urlaub".into(), "Strand".into()];
+                    // the 13 IPTC columns of schema 4
+                    for (k, col) in META_COLS[41..].iter().enumerate() {
+                        let v = Some(format!("{col} Wert {k}"));
+                        match *col {
+                            "description_writer" => e.meta.description_writer = v,
+                            "usage_terms" => e.meta.usage_terms = v,
+                            "copyright_owner" => e.meta.copyright_owner = v,
+                            "creator_contact" => e.meta.creator_contact = v,
+                            "genre" => e.meta.genre = v,
+                            "scene_codes" => e.meta.scene_codes = v,
+                            "subject_codes" => e.meta.subject_codes = v,
+                            "organisations" => e.meta.organisations = v,
+                            "location_shown" => e.meta.location_shown = v,
+                            "location_created" => e.meta.location_created = v,
+                            "digital_source_type" => e.meta.digital_source_type = v,
+                            "model_release" => e.meta.model_release = v,
+                            "property_release" => e.meta.property_release = v,
+                            other => panic!("unexpected column {other}"),
+                        }
+                    }
                 }
                 e.persons = vec!["Anna Müller".into()];
                 e.categories = vec!["Reise".into()];
@@ -534,6 +567,14 @@ mod tests {
         }
     }
 
+    fn iptc_q() -> Query {
+        Query {
+            usage_terms: Some("WERT 1".into()),
+            location_shown: Some("wert 8".into()),
+            ..Query::default()
+        }
+    }
+
     fn tag_q() -> Query {
         Query {
             tags: vec![TagCond {
@@ -591,6 +632,12 @@ mod tests {
         assert_eq!(
             dst.count_for_test("SELECT COUNT(*) FROM file WHERE mark_stars IS NOT NULL"),
             8
+        );
+        assert_eq!(
+            dst.count_for_test(
+                "SELECT COUNT(*) FROM file WHERE usage_terms = 'usage_terms Wert 1' AND property_release IS NOT NULL"
+            ),
+            25
         );
         for q in [text("Urlaub"), text("muller"), tag_q()] {
             let h = hits(&src, &q);
@@ -714,7 +761,7 @@ mod tests {
         let want = dump(&src);
         assert_eq!(dump(pg), want);
         assert_eq!(dump(&back), want);
-        for q in [text("muller"), text("Urlaub"), tag_q()] {
+        for q in [text("muller"), text("Urlaub"), tag_q(), iptc_q()] {
             let hs = hits(&src, &q);
             assert!(!hs.is_empty());
             assert_eq!(hits(pg, &q), hs);

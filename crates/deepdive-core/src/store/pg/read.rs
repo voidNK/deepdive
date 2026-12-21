@@ -84,6 +84,19 @@ fn meta_from_row(r: &Row, o: usize) -> MediaMeta {
         country: text(38),
         country_code: text(39),
         event: text(40),
+        description_writer: text(41),
+        usage_terms: text(42),
+        copyright_owner: text(43),
+        creator_contact: text(44),
+        genre: text(45),
+        scene_codes: text(46),
+        subject_codes: text(47),
+        organisations: text(48),
+        location_shown: text(49),
+        location_created: text(50),
+        digital_source_type: text(51),
+        model_release: text(52),
+        property_release: text(53),
     }
 }
 

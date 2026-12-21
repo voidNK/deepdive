@@ -423,6 +423,45 @@ fn compile_conds(q: &Query, b: &mut Builder) {
     }
     b.contains("f.description", &q.caption_contains);
     b.contains("f.job_id", &q.job_id);
+    b.contains("f.title", &q.title);
+    b.contains("f.headline", &q.headline);
+    b.contains("f.copyright", &q.copyright);
+    b.contains("f.creator_title", &q.creator_title);
+    b.contains("f.instructions", &q.instructions);
+    b.contains("f.country_code", &q.country_code);
+    b.contains("f.description_writer", &q.description_writer);
+    b.contains("f.usage_terms", &q.usage_terms);
+    b.contains("f.copyright_owner", &q.copyright_owner);
+    b.contains("f.creator_contact", &q.creator_contact);
+    b.contains("f.genre", &q.genre);
+    b.contains("f.scene_codes", &q.scene_codes);
+    b.contains("f.subject_codes", &q.subject_codes);
+    b.contains("f.organisations", &q.organisations);
+    b.contains("f.location_shown", &q.location_shown);
+    b.contains("f.location_created", &q.location_created);
+    b.contains("f.digital_source_type", &q.digital_source_type);
+    b.contains("f.model_release", &q.model_release);
+    b.contains("f.property_release", &q.property_release);
+    if let Some(v) = &q.supplemental_category {
+        let ph = b.text(v);
+        let c = d.contains_ci("fc.category", &ph);
+        b.conds.push(format!(
+            "EXISTS (SELECT 1 FROM file_category fc WHERE fc.file_id = f.id AND {c})"
+        ));
+    }
+    if let Some(n) = q.max_urgency {
+        let ph = b.p(SqlValue::Int(i64::from(n)));
+        b.conds.push(format!("f.urgency BETWEEN 1 AND {ph}"));
+    }
+    // `iptc_created` is ISO text (date or date and time), so day bounds compare as text.
+    if let Some(from) = q.iptc_created_from {
+        let ph = b.text(&from.format("%Y-%m-%d").to_string());
+        b.conds.push(format!("f.iptc_created >= {ph}"));
+    }
+    if let Some(to) = q.iptc_created_to.and_then(|t| t.succ_opt()) {
+        let ph = b.text(&to.format("%Y-%m-%d").to_string());
+        b.conds.push(format!("f.iptc_created < {ph}"));
+    }
     if let Some(r) = q.min_rating {
         let ph = b.p(SqlValue::Int(r as i64));
         b.conds.push(format!("f.rating >= {ph}"));
@@ -472,6 +511,29 @@ mod tests {
             &PgDialect,
         );
         assert!(w.contains("$1::int8"), "{w}");
+    }
+
+    #[test]
+    fn iptc_filters_compile_to_conditions() {
+        let q = Query {
+            usage_terms: Some("terms".into()),
+            supplemental_category: Some("sport".into()),
+            max_urgency: Some(3),
+            iptc_created_from: NaiveDate::from_ymd_opt(2024, 3, 11),
+            iptc_created_to: NaiveDate::from_ymd_opt(2024, 3, 11),
+            ..Query::default()
+        };
+        let (w, p) = compile_where(&q, &SqliteDialect);
+        assert_eq!(p.len(), 5);
+        assert!(w.contains("f.usage_terms"), "{w}");
+        assert!(w.contains("file_category fc"), "{w}");
+        assert!(w.contains("f.urgency BETWEEN 1 AND ?3"), "{w}");
+        assert!(w.contains("f.iptc_created >= ?4"), "{w}");
+        assert!(w.contains("f.iptc_created < ?5"), "{w}");
+        assert_eq!(p[3], SqlValue::Text("2024-03-11".into()));
+        assert_eq!(p[4], SqlValue::Text("2024-03-12".into()));
+        let (w, _) = compile_where(&q, &PgDialect);
+        assert!(w.contains("f.urgency BETWEEN 1 AND $3::int8"), "{w}");
     }
 
     #[test]

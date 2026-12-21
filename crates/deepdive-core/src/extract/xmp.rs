@@ -22,6 +22,8 @@ const KNOWN_NS: &[(&str, &str)] = &[
     ("http://ns.adobe.com/exif/1.0/", "exif"),
     ("http://ns.adobe.com/tiff/1.0/", "tiff"),
     ("http://ns.adobe.com/xap/1.0/mm/", "xmpMM"),
+    ("http://ns.adobe.com/xap/1.0/rights/", "xmpRights"),
+    ("http://ns.useplus.org/ldf/xmp/1.0/", "plus"),
     (RDF_NS, "rdf"),
 ];
 
@@ -411,6 +413,104 @@ mod tests {
             tags.iter().find(|t| t.key == "photoshop:Credit").unwrap().val_text,
             "A&B"
         );
+    }
+
+    const NEW_NS: &str = "xmlns:rt=\"http://ns.adobe.com/xap/1.0/rights/\" xmlns:pl=\"http://ns.useplus.org/ldf/xmp/1.0/\"          xmlns:ext=\"http://iptc.org/std/Iptc4xmpExt/2008-02-29/\" xmlns:core=\"http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/\"          xmlns:ps=\"http://ns.adobe.com/photoshop/1.0/\"";
+
+    fn new_fields_packet() -> String {
+        with_desc_attrs(
+            xmp_packet(
+                r#"<ps:CaptionWriter>Eva</ps:CaptionWriter>
+<rt:UsageTerms><rdf:Alt><rdf:li xml:lang="en">English terms</rdf:li><rdf:li xml:lang="x-default">Nur Redaktion</rdf:li></rdf:Alt></rt:UsageTerms>
+<pl:CopyrightOwner><rdf:Seq><rdf:li rdf:parseType="Resource"><pl:CopyrightOwnerName>Anna A</pl:CopyrightOwnerName></rdf:li>
+<rdf:li rdf:parseType="Resource"><pl:CopyrightOwnerName>Bert B</pl:CopyrightOwnerName></rdf:li></rdf:Seq></pl:CopyrightOwner>
+<core:CreatorContactInfo rdf:parseType="Resource"><core:CiAdrCity>Bonn</core:CiAdrCity><core:CiEmailWork>a@b.de</core:CiEmailWork>
+<core:CiAdrExtadr></core:CiAdrExtadr></core:CreatorContactInfo>
+<core:IntellectualGenre>Feature</core:IntellectualGenre>
+<core:Scene><rdf:Bag><rdf:li>010100</rdf:li><rdf:li>011200</rdf:li></rdf:Bag></core:Scene>
+<core:SubjectCode><rdf:Bag><rdf:li>01001000</rdf:li><rdf:li>15000000</rdf:li></rdf:Bag></core:SubjectCode>
+<ext:OrganisationInImageName><rdf:Bag><rdf:li>ACME</rdf:li><rdf:li>Rotes Kreuz</rdf:li></rdf:Bag></ext:OrganisationInImageName>
+<ext:LocationShown><rdf:Bag>
+<rdf:li rdf:parseType="Resource"><ext:City>Rom</ext:City><ext:Sublocation>Forum</ext:Sublocation><ext:CountryName>Italien</ext:CountryName></rdf:li>
+<rdf:li rdf:parseType="Resource"><ext:City>Paris</ext:City><ext:ProvinceState>IdF</ext:ProvinceState></rdf:li>
+</rdf:Bag></ext:LocationShown>
+<ext:LocationCreated><rdf:Bag><rdf:li rdf:parseType="Resource"><ext:City>Wien</ext:City><ext:CountryName>Österreich</ext:CountryName></rdf:li></rdf:Bag></ext:LocationCreated>
+<ext:DigitalSourceType>http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture</ext:DigitalSourceType>
+<pl:ModelReleaseStatus>http://ns.useplus.org/ldf/vocab/MR-NON</pl:ModelReleaseStatus>
+<pl:PropertyReleaseStatus>http://ns.useplus.org/ldf/vocab/PR-NON</pl:PropertyReleaseStatus>"#,
+            ),
+            NEW_NS,
+        )
+    }
+
+    #[test]
+    fn xmp_thirteen_new_iptc_fields_with_any_prefix() {
+        let tags = parse_xmp(&new_fields_packet()).unwrap();
+        let mut ex = Extracted::default();
+        apply_iptc_xmp(None, &tags, &mut ex);
+        let m = &ex.meta;
+        assert_eq!(m.description_writer.as_deref(), Some("Eva"));
+        assert_eq!(m.usage_terms.as_deref(), Some("Nur Redaktion"));
+        assert_eq!(m.copyright_owner.as_deref(), Some("Anna A, Bert B"));
+        assert_eq!(m.creator_contact.as_deref(), Some("Bonn, a@b.de"));
+        assert_eq!(m.genre.as_deref(), Some("Feature"));
+        assert_eq!(m.scene_codes.as_deref(), Some("010100, 011200"));
+        assert_eq!(m.subject_codes.as_deref(), Some("01001000, 15000000"));
+        assert_eq!(m.organisations.as_deref(), Some("ACME, Rotes Kreuz"));
+        assert_eq!(m.location_shown.as_deref(), Some("Forum, Rom, Italien; Paris, IdF"));
+        assert_eq!(m.location_created.as_deref(), Some("Wien, Österreich"));
+        assert_eq!(
+            m.digital_source_type.as_deref(),
+            Some("http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture")
+        );
+        assert_eq!(
+            m.model_release.as_deref(),
+            Some("http://ns.useplus.org/ldf/vocab/MR-NON")
+        );
+        assert_eq!(
+            m.property_release.as_deref(),
+            Some("http://ns.useplus.org/ldf/vocab/PR-NON")
+        );
+        // the canonical prefixes are used in the raw tags
+        assert!(tags.iter().any(|t| t.key == "xmpRights:UsageTerms"));
+        assert!(
+            tags.iter()
+                .any(|t| t.key == "plus:CopyrightOwner/plus:CopyrightOwnerName")
+        );
+    }
+
+    #[test]
+    fn iim_new_fields_and_merge_with_xmp() {
+        let iim = Iim {
+            tags: parse_iim(&iptc_iim(&[
+                (2, 122, b"Iim Writer"),
+                (2, 4, b"1:Feature"),
+                (2, 4, b"ignored second"),
+                (2, 12, b"IPTC:01001000"),
+                (2, 12, b"IPTC:15000000"),
+            ])),
+            digest_matches: Some(true),
+        };
+        let mut ex = Extracted::default();
+        apply_iptc_xmp(Some(&iim), &[], &mut ex);
+        assert_eq!(ex.meta.description_writer.as_deref(), Some("Iim Writer"));
+        assert_eq!(ex.meta.genre.as_deref(), Some("1:Feature"));
+        assert_eq!(ex.meta.subject_codes.as_deref(), Some("IPTC:01001000, IPTC:15000000"));
+        // matching digest: XMP wins where both have a value, IIM fills the rest
+        let tags = parse_xmp(&new_fields_packet()).unwrap();
+        let mut ex = Extracted::default();
+        apply_iptc_xmp(Some(&iim), &tags, &mut ex);
+        assert_eq!(ex.meta.description_writer.as_deref(), Some("Eva"));
+        assert_eq!(ex.meta.subject_codes.as_deref(), Some("01001000, 15000000"));
+        // changed IIM: IIM wins
+        let stale = Iim {
+            digest_matches: Some(false),
+            ..iim
+        };
+        let mut ex = Extracted::default();
+        apply_iptc_xmp(Some(&stale), &tags, &mut ex);
+        assert_eq!(ex.meta.description_writer.as_deref(), Some("Iim Writer"));
+        assert_eq!(ex.meta.usage_terms.as_deref(), Some("Nur Redaktion"));
     }
 
     #[test]

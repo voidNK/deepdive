@@ -25,7 +25,7 @@ use tiff::TiffResult;
 /// Version of the extraction logic. Stored per file (`file.meta_version`); raise it whenever extraction or
 /// normalization changes in a way that makes old results worth recomputing: the next scan re-queues all files
 /// extracted by an older version.
-pub const EXTRACTOR_VERSION: i64 = 2;
+pub const EXTRACTOR_VERSION: i64 = 3;
 
 /// Longest tag key stored (bytes, cut at a UTF-8 boundary). Together with the 1024-byte value cap this keeps a
 /// `tag(ns, key, val_text)` index entry far below PostgreSQL's btree row limit (~2.7 KB).

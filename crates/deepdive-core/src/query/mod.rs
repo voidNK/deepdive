@@ -127,6 +127,32 @@ pub struct Query {
     pub credit_or_source: Option<String>,
     pub caption_contains: Option<String>,
     pub job_id: Option<String>,
+    // IPTC text filters (substring, case-insensitive); `supplemental_category` looks into the supplemental categories.
+    pub title: Option<String>,
+    pub headline: Option<String>,
+    pub copyright: Option<String>,
+    pub creator_title: Option<String>,
+    pub instructions: Option<String>,
+    pub country_code: Option<String>,
+    pub supplemental_category: Option<String>,
+    pub description_writer: Option<String>,
+    pub usage_terms: Option<String>,
+    pub copyright_owner: Option<String>,
+    pub creator_contact: Option<String>,
+    pub genre: Option<String>,
+    pub scene_codes: Option<String>,
+    pub subject_codes: Option<String>,
+    pub organisations: Option<String>,
+    pub location_shown: Option<String>,
+    pub location_created: Option<String>,
+    pub digital_source_type: Option<String>,
+    pub model_release: Option<String>,
+    pub property_release: Option<String>,
+    /// Urgency 1 (most urgent) up to this value.
+    pub max_urgency: Option<u8>,
+    /// Inclusive, calendar days of the IPTC creation date.
+    pub iptc_created_from: Option<NaiveDate>,
+    pub iptc_created_to: Option<NaiveDate>,
     pub min_rating: Option<u8>,
     /// Only files the user marked with at least this many stars.
     pub min_mark_stars: Option<u8>,
@@ -173,6 +199,29 @@ impl Default for Query {
             credit_or_source: None,
             caption_contains: None,
             job_id: None,
+            title: None,
+            headline: None,
+            copyright: None,
+            creator_title: None,
+            instructions: None,
+            country_code: None,
+            supplemental_category: None,
+            description_writer: None,
+            usage_terms: None,
+            copyright_owner: None,
+            creator_contact: None,
+            genre: None,
+            scene_codes: None,
+            subject_codes: None,
+            organisations: None,
+            location_shown: None,
+            location_created: None,
+            digital_source_type: None,
+            model_release: None,
+            property_release: None,
+            max_urgency: None,
+            iptc_created_from: None,
+            iptc_created_to: None,
             min_rating: None,
             min_mark_stars: None,
             mark_color: None,
@@ -271,6 +320,39 @@ mod tests {
         assert_eq!(json["mark_color"], "purple");
         assert_eq!(serde_json::from_value::<Query>(json).unwrap(), q);
         assert_eq!(serde_json::to_string(&MarkColor::Red).unwrap(), "\"red\"");
+    }
+
+    #[test]
+    fn old_saved_query_without_iptc_filters_loads_and_new_ones_roundtrip() {
+        let mut v = serde_json::to_value(Query::default()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        for k in [
+            "title",
+            "usage_terms",
+            "supplemental_category",
+            "max_urgency",
+            "iptc_created_from",
+        ] {
+            assert!(o.remove(k).is_some(), "{k}");
+        }
+        let back: Query = serde_json::from_value(v).unwrap();
+        assert_eq!(back, Query::default());
+        let q = Query {
+            headline: Some("h".into()),
+            location_shown: Some("Rom".into()),
+            max_urgency: Some(3),
+            iptc_created_from: NaiveDate::from_ymd_opt(2024, 1, 2),
+            iptc_created_to: NaiveDate::from_ymd_opt(2024, 2, 3),
+            ..Query::default()
+        };
+        let json = serde_json::to_value(&q).unwrap();
+        assert_eq!(serde_json::from_value::<Query>(json).unwrap(), q);
+        // an old file with only some keys
+        let old: Query = serde_json::from_str(r#"{"city":"Rom"}"#).unwrap();
+        assert_eq!(
+            (old.city.as_deref(), old.title, old.max_urgency),
+            (Some("Rom"), None, None)
+        );
     }
 
     #[test]
