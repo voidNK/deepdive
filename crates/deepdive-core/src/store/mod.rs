@@ -335,6 +335,11 @@ pub trait Store: Send + Sync {
     /// touched; the embedded preview is stored (replacing any thumbnail row) only for files whose thumbnail is still
     /// PENDING, so a finished thumbnail of an unchanged file survives a re-extraction.
     fn save_extracted(&self, results: &[(FileId, std::result::Result<Extracted, String>)]) -> Result<()>;
+    /// After the app has written an edit into the file: stores the metadata read back from it like `save_extracted`
+    /// (meta columns, tags, keywords, persons, categories, full text), sets `size` and `mtime` of the row to those of
+    /// the new file and the metadata state to done (error cleared). Thumbnail row and state and the mark are not
+    /// touched. An unknown id is ignored.
+    fn save_edited(&self, id: FileId, size: u64, mtime: i64, ex: &Extracted) -> Result<()>;
     /// Files with thumb_state PENDING, meta_state not PENDING, root not offline, `id > after`, ascending by id.
     /// `embedded` = existing thumbnail row with source 'embedded' (from the metadata phase).
     fn pending_thumbs(&self, after: FileId, limit: usize, roots: Option<&[RootId]>) -> Result<Vec<PendingThumb>>;

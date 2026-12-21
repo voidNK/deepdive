@@ -2,11 +2,14 @@
 //! metadata, the writers for the IIM block, the XMP packet and the JPEG segments, and [`edit_jpeg_bytes`],
 //! which puts them together in memory.
 
+mod file;
 mod iim;
 mod jpeg;
 mod xmp;
 
 use chrono::NaiveDate;
+
+pub use file::{Written, check_editable, write_edit, write_edit_with};
 
 use crate::extract::{self, extract_jpeg_bytes};
 use crate::model::Extracted;

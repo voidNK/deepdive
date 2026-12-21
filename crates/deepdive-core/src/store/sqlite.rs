@@ -448,6 +448,45 @@ const FTS_INSERT: &str = "INSERT INTO file_fts (rowid, name, title, headline, de
      COALESCE((SELECT group_concat(c.category, ' ') FROM file_category c WHERE c.file_id = file.id), '')) \
      FROM file WHERE id = ?1";
 
+/// Removes tags, keywords, persons and categories of the file.
+fn delete_details(tx: &Transaction, id: FileId) -> Result<()> {
+    for t in [
+        "DELETE FROM tag WHERE file_id = ?1",
+        "DELETE FROM file_keyword WHERE file_id = ?1",
+        "DELETE FROM file_person WHERE file_id = ?1",
+        "DELETE FROM file_category WHERE file_id = ?1",
+    ] {
+        tx.prepare_cached(t)?.execute([id])?;
+    }
+    Ok(())
+}
+
+/// Inserts tags, keywords, persons and categories of `e` and rebuilds the full-text row (old details are gone).
+fn insert_details(tx: &Transaction, id: FileId, e: &Extracted) -> Result<()> {
+    for t in &e.tags {
+        tx.prepare_cached("INSERT INTO tag (file_id, ns, key, val_text, val_num) VALUES (?1, ?2, ?3, ?4, ?5)")?
+            .execute(params![id, t.ns.as_str(), t.key, t.val_text, t.val_num])?;
+    }
+    for k in &e.keywords {
+        tx.prepare_cached("INSERT OR IGNORE INTO keyword (text) VALUES (?1)")?
+            .execute([k])?;
+        tx.prepare_cached(
+            "INSERT OR IGNORE INTO file_keyword (file_id, keyword_id) \
+                 SELECT ?1, id FROM keyword WHERE text = ?2",
+        )?
+        .execute(params![id, k])?;
+    }
+    for p in &e.persons {
+        tx.prepare_cached("INSERT INTO file_person (file_id, name) VALUES (?1, ?2)")?
+            .execute(params![id, p])?;
+    }
+    for c in &e.categories {
+        tx.prepare_cached("INSERT INTO file_category (file_id, category) VALUES (?1, ?2)")?
+            .execute(params![id, c])?;
+    }
+    write_fts(tx, id, &e.keywords, &e.persons)
+}
+
 /// Writes the FTS row of a freshly extracted file from the in-memory keyword/person lists.
 fn write_fts(tx: &Transaction, id: FileId, keywords: &[String], persons: &[String]) -> Result<()> {
     tx.prepare_cached("DELETE FROM file_fts WHERE rowid = ?1")?
@@ -877,39 +916,13 @@ impl Store for SqliteStore {
                 vals.extend_from_slice(&[&META_DONE, &EXTRACTOR_VERSION, &now, &id]);
                 tx.prepare_cached(&update_sql)?.execute(vals.as_slice())?;
                 if indexed_at != 0 {
-                    for t in [
-                        "DELETE FROM tag WHERE file_id = ?1",
-                        "DELETE FROM file_keyword WHERE file_id = ?1",
-                        "DELETE FROM file_person WHERE file_id = ?1",
-                        "DELETE FROM file_category WHERE file_id = ?1",
-                    ] {
-                        tx.prepare_cached(t)?.execute([id])?;
-                    }
+                    delete_details(tx, id)?;
                 }
                 if thumb_pending {
                     tx.prepare_cached("DELETE FROM thumbnail WHERE file_id = ?1")?
                         .execute([id])?;
                 }
-                for t in &e.tags {
-                    tx.prepare_cached("INSERT INTO tag (file_id, ns, key, val_text, val_num) VALUES (?1, ?2, ?3, ?4, ?5)")?
-                        .execute(params![id, t.ns.as_str(), t.key, t.val_text, t.val_num])?;
-                }
-                for k in &e.keywords {
-                    tx.prepare_cached("INSERT OR IGNORE INTO keyword (text) VALUES (?1)")?.execute([k])?;
-                    tx.prepare_cached(
-                        "INSERT OR IGNORE INTO file_keyword (file_id, keyword_id) \
-                         SELECT ?1, id FROM keyword WHERE text = ?2",
-                    )?
-                    .execute(params![id, k])?;
-                }
-                for p in &e.persons {
-                    tx.prepare_cached("INSERT INTO file_person (file_id, name) VALUES (?1, ?2)")?
-                        .execute(params![id, p])?;
-                }
-                for c in &e.categories {
-                    tx.prepare_cached("INSERT INTO file_category (file_id, category) VALUES (?1, ?2)")?
-                        .execute(params![id, c])?;
-                }
+                insert_details(tx, id, e)?;
                 if let Some(jpeg) = e.thumb.as_ref().filter(|_| thumb_pending) {
                     let (w, h) = jpeg_dimensions(jpeg).unwrap_or((0, 0));
                     tx.prepare_cached(
@@ -917,9 +930,30 @@ impl Store for SqliteStore {
                     )?
                     .execute(params![id, jpeg, w, h])?;
                 }
-                write_fts(tx, id, &e.keywords, &e.persons)?;
             }
             Ok(())
+        })
+    }
+
+    fn save_edited(&self, id: FileId, size: u64, mtime: i64, ex: &Extracted) -> Result<()> {
+        let set_cols = META_COLS
+            .iter()
+            .map(|c| format!("{c} = ?"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "UPDATE file SET {set_cols}, size = ?, mtime = ?, meta_state = ?, meta_version = ?, error = NULL, \
+             indexed_at = ? WHERE id = ?"
+        );
+        let (size, now) = (size as i64, now_secs());
+        self.with_tx(|tx| {
+            let mut vals = meta_values(&ex.meta);
+            vals.extend_from_slice(&[&size, &mtime, &META_DONE, &EXTRACTOR_VERSION, &now, &id]);
+            if tx.prepare_cached(&sql)?.execute(vals.as_slice())? == 0 {
+                return Ok(()); // file vanished meanwhile
+            }
+            delete_details(tx, id)?;
+            insert_details(tx, id, ex)
         })
     }
 

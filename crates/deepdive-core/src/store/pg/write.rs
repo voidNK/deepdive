@@ -298,6 +298,34 @@ pub(super) fn save_extracted(store: &PgStore, results: &[(FileId, ExtractResult)
     Ok(())
 }
 
+/// Stores the metadata read back from an edited file (see `Store::save_edited`): like `save_batch` for one file,
+/// plus size and mtime, without touching the thumbnail.
+pub(super) fn save_edited(store: &PgStore, id: FileId, size: u64, mtime: i64, ex: &Extracted) -> Result<()> {
+    store.with_tx(|tx| {
+        if tx
+            .query_opt("SELECT id FROM file WHERE id = $1 FOR UPDATE", &[&id])?
+            .is_none()
+        {
+            return Ok(()); // vanished meanwhile
+        }
+        update_meta(tx, &[(id, ex)])?;
+        tx.execute(
+            "UPDATE file SET size = $1, mtime = $2 WHERE id = $3",
+            &[&(size as i64), &mtime, &id],
+        )?;
+        for t in [
+            "DELETE FROM tag WHERE file_id = $1",
+            "DELETE FROM file_keyword WHERE file_id = $1",
+            "DELETE FROM file_person WHERE file_id = $1",
+            "DELETE FROM file_category WHERE file_id = $1",
+        ] {
+            tx.execute(t, &[&id])?;
+        }
+        insert_details(tx, &[(id, ex)], &BTreeSet::new())?;
+        rebuild_fts(tx, &[id])
+    })
+}
+
 /// Stores `e` as the error of file `id` (metadata state ERROR, so it is not retried before the next extractor
 /// version).
 fn mark_store_error(store: &PgStore, id: FileId, e: &anyhow::Error) -> Result<()> {

@@ -96,6 +96,7 @@ macro_rules! contract_test_list {
                 iptc_date_range_treats_partial_dates_as_first_day,
                 fulltext_finds_the_new_iptc_text,
                 save_extracted_roundtrip,
+                save_edited_keeps_thumb_and_mark,
                 save_error_sets_state_and_message,
                 nul_text_in_one_file_does_not_block_the_batch,
                 offline_roots_excluded_from_pending,
@@ -930,6 +931,71 @@ pub(crate) mod store_cases {
         assert!(d.persons.is_empty());
         assert_eq!(d.meta.make, None);
         assert_eq!(count(h, "SELECT COUNT(*) FROM thumbnail WHERE file_id = ?1", id), 0); // re-extraction without thumb drops the stale one
+    }
+
+    pub(crate) fn save_edited_keeps_thumb_and_mark(h: &dyn Harness) {
+        use crate::model::{Mark, MarkColor};
+        let s = h.store();
+        let (r, _d) = root(h);
+        s.upsert_scanned(r, &[sf("a.jpg", 1)]).unwrap();
+        let id = id_of(s, r, "a.jpg");
+        let mut e = Extracted::default();
+        e.meta.city = Some("Berlin".into());
+        e.keywords = vec!["alt".into()];
+        e.persons = vec!["Anna".into()];
+        e.categories = vec!["x".into()];
+        e.tags = vec![tag("A", "1")];
+        e.thumb = Some(jpeg_5x3());
+        s.save_extracted(&[(id, Ok(e))]).unwrap();
+        let p = s.pending_thumbs(0, 10, None).unwrap();
+        assert_eq!(s.save_thumbs(&[thumb_result(&p[0], Some(preview_thumb()))]).unwrap(), 1);
+        let mark = Mark {
+            stars: Some(4),
+            color: Some(MarkColor::Blue),
+        };
+        s.set_mark(id, mark).unwrap();
+        s.save_extracted(&[(id, Err("kaputt".into()))]).unwrap();
+
+        let mut e2 = Extracted::default();
+        e2.meta.city = Some("Rom".into());
+        e2.meta.title = Some("Neu".into());
+        e2.keywords = vec!["neu".into(), "zwei".into()];
+        e2.persons = vec!["Bea".into()];
+        e2.tags = vec![tag("Z", "9")];
+        s.save_edited(id, 4242, 777, &e2).unwrap();
+
+        let d = s.file_detail(id).unwrap();
+        assert_eq!((d.size, d.mtime), (4242, 777));
+        assert_eq!(d.meta, e2.meta);
+        let mut kw = d.keywords.clone();
+        kw.sort();
+        assert_eq!(kw, vec!["neu", "zwei"]);
+        assert_eq!(d.persons, vec!["Bea"]);
+        assert!(d.categories.is_empty());
+        assert_eq!(d.tags.len(), 1);
+        assert_eq!(d.error, None);
+        assert_eq!(s.thumbnail(id).unwrap(), Some(preview_thumb()));
+        assert_eq!(marks_of(s, "a.jpg"), vec![mark]);
+        assert!(s.pending_meta(10, None).unwrap().is_empty());
+        assert!(s.pending_thumbs(0, 10, None).unwrap().is_empty());
+        assert_eq!(
+            count(h, "SELECT COUNT(*) FROM file WHERE id = ?1 AND meta_state = 1", id),
+            1
+        );
+        // the new values are what search finds now
+        let q = crate::query::Query {
+            text: Some("neu".into()),
+            ..Default::default()
+        };
+        let page = crate::query::Page { offset: 0, limit: 10 };
+        assert_eq!(s.search(&q, page).unwrap().hits.len(), 1);
+        let q = crate::query::Query {
+            text: Some("alt".into()),
+            ..Default::default()
+        };
+        assert!(s.search(&q, page).unwrap().hits.is_empty());
+        // an unknown id is ignored
+        s.save_edited(id + 1000, 1, 1, &e2).unwrap();
     }
 
     pub(crate) fn save_error_sets_state_and_message(h: &dyn Harness) {

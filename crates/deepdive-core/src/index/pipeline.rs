@@ -1011,6 +1011,9 @@ mod tests {
         fn save_extracted(&self, results: &[(FileId, Result<Extracted, String>)]) -> anyhow::Result<()> {
             self.inner.save_extracted(results)
         }
+        fn save_edited(&self, id: FileId, size: u64, mtime: i64, ex: &Extracted) -> anyhow::Result<()> {
+            self.inner.save_edited(id, size, mtime, ex)
+        }
         fn pending_thumbs(
             &self,
             after: FileId,

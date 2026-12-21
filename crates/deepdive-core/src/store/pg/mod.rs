@@ -831,6 +831,10 @@ impl Store for PgStore {
         write::save_extracted(self, results)
     }
 
+    fn save_edited(&self, id: FileId, size: u64, mtime: i64, ex: &Extracted) -> Result<()> {
+        write::save_edited(self, id, size, mtime, ex)
+    }
+
     fn pending_thumbs(&self, after: FileId, limit: usize, roots: Option<&[RootId]>) -> Result<Vec<PendingThumb>> {
         read::pending_thumbs(self, after, limit, roots)
     }
