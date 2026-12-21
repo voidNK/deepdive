@@ -13,7 +13,7 @@ pub struct JpegSegments {
     /// TIFF bytes of the Exif APP1 segment, without the `Exif\0\0` prefix.
     pub exif: Option<Vec<u8>>,
     pub xmp: Option<String>,
-    /// Photoshop image resource blocks (APP13 payload without the signature).
+    /// Photoshop image resource blocks (APP13 payloads without the signature, joined over all such segments).
     pub irb: Option<Vec<u8>>,
     /// Additional TIFF blobs (e.g. CR3 CMT2 = Exif IFD).
     pub exif_extra: Vec<Vec<u8>>,
@@ -72,12 +72,10 @@ fn walk_segments<R: Read + Seek>(r: &mut R, out: &mut JpegSegments) -> Result<()
             } else if marker == 0xE1 && sig.starts_with(XMP_SIG) && out.xmp.is_none() {
                 let b = read_exact_at(r, payload_start + XMP_SIG.len() as u64, payload_len - XMP_SIG.len())?;
                 out.xmp = Some(String::from_utf8_lossy(&b).into_owned());
-            } else if marker == 0xED && sig.starts_with(IRB_SIG) && out.irb.is_none() {
-                out.irb = Some(read_exact_at(
-                    r,
-                    payload_start + IRB_SIG.len() as u64,
-                    payload_len - IRB_SIG.len(),
-                )?);
+            } else if marker == 0xED && sig.starts_with(IRB_SIG) {
+                // a large IRB is split over several APP13 segments: join their payloads
+                let part = read_exact_at(r, payload_start + IRB_SIG.len() as u64, payload_len - IRB_SIG.len())?;
+                out.irb.get_or_insert_with(Vec::new).extend(part);
             }
         }
         pos = payload_start + payload_len as u64;
@@ -116,6 +114,24 @@ mod tests {
         assert!(seg.irb.is_some());
         assert!(seg.xmp.is_some());
         assert!(seg.exif.is_none());
+    }
+
+    #[test]
+    fn irb_split_over_several_app13_segments_is_joined() {
+        // Photoshop splits an IRB larger than one segment over consecutive APP13 segments
+        let irb = photoshop_irb(&iptc_iim(&[(2, 25, b"Urlaub"), (2, 90, b"Rom")]), None);
+        let (a, b) = irb[14..].split_at(9);
+        let one = jpeg(None, Some(&irb), None, 0);
+        let mut data = one[..2].to_vec();
+        for part in [a, b] {
+            let payload = [&irb[..14], part].concat();
+            data.extend([0xFF, 0xED]);
+            data.extend((payload.len() as u16 + 2).to_be_bytes());
+            data.extend(&payload);
+        }
+        data.extend(&one[2 + 4 + irb.len()..]);
+        let seg = read_jpeg_segments(&mut Cursor::new(data)).unwrap();
+        assert_eq!(seg.irb.as_deref(), Some(&irb[14..]));
     }
 
     #[test]
