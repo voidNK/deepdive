@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-rc.10 – 2026-12-21 (pre-release)
 
 - RAW files: "Hide RAW files" in the left column (under Photos / Videos, and in the search form) leaves the RAW
   photos (dng, cr2, cr3, nef, arw, sr2, srf, orf, rw2, raf, srw, pef) and RAW videos out of the results. The RAW
