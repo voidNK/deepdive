@@ -1,4 +1,5 @@
 pub mod config;
+pub mod edit;
 pub mod extract;
 pub mod i18n;
 pub mod index;
