@@ -36,7 +36,7 @@ pub struct PreviewRef {
     pub height: Option<u32>,
 }
 
-pub(super) fn truncate_utf8(s: &mut String, max: usize) {
+pub(crate) fn truncate_utf8(s: &mut String, max: usize) {
     if s.len() > max {
         let mut end = max;
         while !s.is_char_boundary(end) {

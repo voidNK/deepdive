@@ -108,6 +108,11 @@ pub(crate) fn writes_iim(r: &Resolved) -> bool {
     new_datasets(r).values().any(|v| !v.is_empty())
 }
 
+/// True when `r` sets or clears at least one IIM dataset.
+pub(crate) fn touches_iim(r: &Resolved) -> bool {
+    !new_datasets(r).is_empty()
+}
+
 /// One 8BIM resource: id, raw pascal name (length byte, name, padding), data and the raw resource bytes.
 struct Resource<'a> {
     id: u16,

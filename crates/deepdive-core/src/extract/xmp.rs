@@ -6,13 +6,13 @@ use quick_xml::reader::NsReader;
 use super::tiff::truncate_utf8;
 use crate::model::{RawTag, TagNs};
 
-const MAX_TEXT: usize = 1024;
+pub(crate) const MAX_TEXT: usize = 1024;
 const MAX_DEPTH: usize = 64;
-const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+pub(crate) const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// Well-known namespace URIs mapped to canonical prefixes (real files use varying prefixes).
-const KNOWN_NS: &[(&str, &str)] = &[
+pub(crate) const KNOWN_NS: &[(&str, &str)] = &[
     ("http://purl.org/dc/elements/1.1/", "dc"),
     ("http://ns.adobe.com/xap/1.0/", "xmp"),
     ("http://ns.adobe.com/photoshop/1.0/", "photoshop"),

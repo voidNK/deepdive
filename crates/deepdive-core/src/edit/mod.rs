@@ -1,20 +1,178 @@
 //! Opt-in IPTC edit mode for JPEG: the edit model, its validation and resolution against the current
-//! metadata, and the writers for the IIM block and the JPEG segments.
+//! metadata, the writers for the IIM block, the XMP packet and the JPEG segments, and [`edit_jpeg_bytes`],
+//! which puts them together in memory.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the JPEG edit pipeline of the next step")
-)]
 mod iim;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the JPEG edit pipeline of the next step")
-)]
 mod jpeg;
+mod xmp;
 
 use chrono::NaiveDate;
 
+use crate::extract::{self, extract_jpeg_bytes};
 use crate::model::Extracted;
+
+const XMP_SIG: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+const XMP_EXT_SIG: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+const APP1: u8 = 0xE1;
+
+/// Applies `edit` to the JPEG `data` in memory and returns the new file bytes.
+///
+/// The current values are read like `extract_file` reads the file, `edit` is resolved against them, and the
+/// resolved values are written into the XMP packet (created if missing) and the IIM block. The IIM block is only
+/// rewritten if the edit touches an IIM field and either an IIM value is set or an IRB exists (an edit of XMP-only
+/// fields never creates an APP13). Every other segment and all bytes from the scan on stay the same.
+///
+/// A rewritten IIM block gets a valid digest, so XMP wins the IIM/XMP merge afterwards. If the digest was stale,
+/// IIM had won for some fields; these fields are written into the XMP too, with the values extraction showed, so
+/// nothing but the edited fields changes.
+///
+/// Finally the result is read back: every edited field must show its new value (as far as extraction keeps it,
+/// e.g. 1024 bytes of an XMP value), else `Invalid`.
+pub fn edit_jpeg_bytes(data: &[u8], edit: &Edit) -> Result<Vec<u8>, EditError> {
+    if !data.starts_with(&[0xFF, 0xD8]) {
+        return Err(EditError::NotJpeg);
+    }
+    edit.validate()?;
+    let mut parts = jpeg::split_jpeg(data)?;
+    if edit.is_empty() {
+        return Ok(data.to_vec());
+    }
+    if !parts.payloads(APP1, XMP_EXT_SIG).is_empty() {
+        return Err(EditError::ExtendedXmp);
+    }
+    let before = extract_jpeg_bytes(data).map_err(|e| EditError::Invalid(format!("unreadable metadata: {e:#}")))?;
+    let r = resolve(edit, &before);
+
+    let old_xmp = match parts.payloads(APP1, XMP_SIG).first() {
+        Some(p) => Some(
+            std::str::from_utf8(p)
+                .map_err(|_| EditError::Invalid("XMP is not UTF-8".into()))?
+                .to_string(),
+        ),
+        None => None,
+    };
+    let irb = parts.irb();
+    let write_iim = iim::touches_iim(&r) && (iim::writes_iim(&r) || irb.is_some());
+    let xmp_values = if write_iim {
+        with_iim_winners(&r, &before, old_xmp.as_deref())
+    } else {
+        r.clone()
+    };
+    let packet = xmp::rewrite_xmp(old_xmp.as_deref(), &xmp_values)?;
+    parts.replace_segments(APP1, XMP_SIG, &[[XMP_SIG, packet.as_bytes()].concat()]);
+    if write_iim {
+        parts.set_irb(&iim::rewrite_iim(irb.as_deref(), &r));
+    }
+    let out = jpeg::join_jpeg(&parts);
+    verify(&out, &r)?;
+    Ok(out)
+}
+
+/// `r` plus the fields where the merge took a value other than the XMP one (IIM won because of a stale digest),
+/// with the value extraction showed: once the digest is valid XMP wins, so these values must be in the XMP.
+fn with_iim_winners(r: &Resolved, before: &Extracted, xmp: Option<&str>) -> Resolved {
+    let mut out = r.clone();
+    let Some(xmp_only) = xmp.and_then(xmp_fields) else {
+        return out;
+    };
+    for f in TextField::ALL {
+        let x = current_text(f, &xmp_only);
+        let shown = current_text(f, before);
+        if !r.texts.iter().any(|(g, _)| *g == f) && x.is_some() && x != shown {
+            out.texts.push((f, shown));
+        }
+    }
+    for f in ListField::ALL {
+        let x = current_list(f, &xmp_only);
+        let shown = current_list(f, before);
+        if !r.lists.iter().any(|(g, _)| *g == f) && !x.is_empty() && x != shown {
+            out.lists.push((f, shown));
+        }
+    }
+    out
+}
+
+/// The IPTC fields of an XMP packet alone (no IIM), as extraction reads them.
+fn xmp_fields(xml: &str) -> Option<Extracted> {
+    let (tags, starts) = extract::xmp::parse_xmp_items(xml).ok()?;
+    let mut ex = Extracted::default();
+    extract::normalize::apply_iptc_xmp_items(None, &tags, &starts, &mut ex);
+    extract::sanitize(&mut ex);
+    Some(ex)
+}
+
+/// A value as extraction reads it back: cut to the XMP parser's limit at a UTF-8 boundary, trimmed.
+fn read_back(v: &str) -> String {
+    let mut s = v.to_string();
+    extract::tiff::truncate_utf8(&mut s, extract::xmp::MAX_TEXT);
+    s.trim().to_string()
+}
+
+/// Reads `out` back and checks that every field of `r` shows its resolved value.
+fn verify(out: &[u8], r: &Resolved) -> Result<(), EditError> {
+    let after = extract_jpeg_bytes(out).map_err(|e| EditError::Invalid(format!("result unreadable: {e:#}")))?;
+    for (f, v) in &r.texts {
+        let want = v.as_deref().map(read_back).filter(|s| !s.is_empty());
+        let got = current_text(*f, &after);
+        if got != want {
+            return Err(EditError::Invalid(format!("{f:?} reads back as {got:?}, not {want:?}")));
+        }
+    }
+    for (f, items) in &r.lists {
+        let mut want: Vec<String> = Vec::new();
+        for s in items.iter().map(|s| read_back(s)).filter(|s| !s.is_empty()) {
+            if !want.contains(&s) {
+                want.push(s);
+            }
+        }
+        if matches!(
+            f,
+            ListField::SceneCodes | ListField::SubjectCodes | ListField::Organisations
+        ) {
+            // stored joined by ", " in `MediaMeta`
+            want = want.join(", ").split(", ").map(str::to_string).collect();
+            want.retain(|s| !s.is_empty());
+        }
+        let got = current_list(*f, &after);
+        if got != want {
+            return Err(EditError::Invalid(format!("{f:?} reads back as {got:?}, not {want:?}")));
+        }
+    }
+    Ok(())
+}
+
+/// The current value of a text field in extracted metadata.
+fn current_text(f: TextField, ex: &Extracted) -> Option<String> {
+    let m = &ex.meta;
+    let v = match f {
+        TextField::Title => &m.title,
+        TextField::Headline => &m.headline,
+        TextField::Description => &m.description,
+        TextField::DescriptionWriter => &m.description_writer,
+        TextField::Creator => &m.creator,
+        TextField::CreatorTitle => &m.creator_title,
+        TextField::Credit => &m.credit,
+        TextField::Source => &m.source,
+        TextField::Copyright => &m.copyright,
+        TextField::UsageTerms => &m.usage_terms,
+        TextField::Instructions => &m.instructions,
+        TextField::JobId => &m.job_id,
+        TextField::Category => &m.category,
+        TextField::Genre => &m.genre,
+        TextField::Event => &m.event,
+        TextField::Sublocation => &m.sublocation,
+        TextField::City => &m.city,
+        TextField::Region => &m.region,
+        TextField::Country => &m.country,
+        TextField::CountryCode => &m.country_code,
+        TextField::DigitalSourceType => &m.digital_source_type,
+        TextField::ModelRelease => &m.model_release,
+        TextField::PropertyRelease => &m.property_release,
+        TextField::Urgency => return m.urgency.map(|u| u.to_string()),
+        TextField::IptcCreated => &m.iptc_created,
+    };
+    v.clone()
+}
 
 /// Single-value fields that can be edited (columns of `MediaMeta`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,6 +206,36 @@ pub enum TextField {
     IptcCreated,
 }
 
+impl TextField {
+    pub const ALL: [TextField; 25] = [
+        TextField::Title,
+        TextField::Headline,
+        TextField::Description,
+        TextField::DescriptionWriter,
+        TextField::Creator,
+        TextField::CreatorTitle,
+        TextField::Credit,
+        TextField::Source,
+        TextField::Copyright,
+        TextField::UsageTerms,
+        TextField::Instructions,
+        TextField::JobId,
+        TextField::Category,
+        TextField::Genre,
+        TextField::Event,
+        TextField::Sublocation,
+        TextField::City,
+        TextField::Region,
+        TextField::Country,
+        TextField::CountryCode,
+        TextField::DigitalSourceType,
+        TextField::ModelRelease,
+        TextField::PropertyRelease,
+        TextField::Urgency,
+        TextField::IptcCreated,
+    ];
+}
+
 /// List fields that can be edited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ListField {
@@ -57,6 +245,17 @@ pub enum ListField {
     SceneCodes,
     SubjectCodes,
     Organisations,
+}
+
+impl ListField {
+    pub const ALL: [ListField; 6] = [
+        ListField::Keywords,
+        ListField::Persons,
+        ListField::Categories,
+        ListField::SceneCodes,
+        ListField::SubjectCodes,
+        ListField::Organisations,
+    ];
 }
 
 /// How a list changes: replaced as a whole, or items added and removed (for several files at once).
@@ -134,7 +333,7 @@ impl Edit {
         self.texts.is_empty() && self.lists.is_empty()
     }
 
-    /// Checks the values with a format: urgency 1–8, IPTC creation date `YYYY`, `YYYY-MM` or `YYYY-MM-DD`.
+    /// Checks the values with a format: urgency a single digit 1–8, IPTC creation date `YYYY`, `YYYY-MM` or `YYYY-MM-DD`.
     /// Empty values are fine (they clear the field).
     pub fn validate(&self) -> Result<(), EditError> {
         for (field, value) in &self.texts {
@@ -142,7 +341,7 @@ impl Edit {
                 continue;
             };
             match field {
-                TextField::Urgency if !v.parse::<u8>().is_ok_and(|u| (1..=8).contains(&u)) => {
+                TextField::Urgency if !matches!(v.as_bytes(), [b'1'..=b'8']) => {
                     return Err(EditError::Invalid(format!("urgency must be 1-8: {v}")));
                 }
                 TextField::IptcCreated if !is_partial_date(v) => {
@@ -274,7 +473,7 @@ mod tests {
         for ok in ["1", "8", " 5 ", ""] {
             assert_eq!(text(TextField::Urgency, ok).validate(), Ok(()), "{ok:?}");
         }
-        for bad in ["0", "9", "x", "1.5", "-1"] {
+        for bad in ["0", "9", "x", "1.5", "-1", "+5", "05", "１"] {
             assert!(
                 matches!(text(TextField::Urgency, bad).validate(), Err(EditError::Invalid(_))),
                 "{bad:?}"
@@ -390,6 +589,312 @@ mod tests {
             },
         );
         assert_eq!(v, strings(&["Anna", "Ben"]));
+    }
+
+    mod jpeg_edit {
+        use super::super::*;
+        use super::strings;
+        use crate::extract::extract_jpeg_bytes;
+        use crate::model::TagNs;
+        use deepdive_testkit::{ExifSpec, iptc_iim, jpeg, photoshop_irb, tiff_blob, xmp_packet};
+        use md5::{Digest, Md5};
+
+        fn exif() -> Vec<u8> {
+            tiff_blob(&ExifSpec {
+                make: Some("Canon".into()),
+                model: Some("EOS R5".into()),
+                ..Default::default()
+            })
+        }
+
+        fn digest(iim: &[u8]) -> [u8; 16] {
+            Md5::digest(iim).into()
+        }
+
+        fn edit(texts: &[(TextField, Option<&str>)], lists: Vec<(ListField, ListEdit)>) -> Edit {
+            Edit {
+                texts: texts.iter().map(|(f, v)| (*f, v.map(str::to_string))).collect(),
+                lists,
+            }
+        }
+
+        fn iptc(ex: &Extracted, key: &str) -> Vec<String> {
+            ex.tags
+                .iter()
+                .filter(|t| t.ns == TagNs::Iptc && t.key == key)
+                .map(|t| t.val_text.clone())
+                .collect()
+        }
+
+        fn xmp(ex: &Extracted, key: &str) -> Vec<String> {
+            ex.tags
+                .iter()
+                .filter(|t| t.ns == TagNs::Xmp && t.key == key)
+                .map(|t| t.val_text.clone())
+                .collect()
+        }
+
+        fn has_marker(data: &[u8], marker: u8, sig: &[u8]) -> bool {
+            let parts = jpeg::split_jpeg(data).unwrap();
+            !parts.payloads(marker, sig).is_empty()
+        }
+
+        /// Everything from the first SOS/DQT on (the testkit puts DQT, SOF, SOS and the scan last).
+        fn tail(data: &[u8]) -> &[u8] {
+            let at = data.windows(2).position(|w| w == [0xFF, 0xDB]).unwrap();
+            &data[at..]
+        }
+
+        fn segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+            let mut out = vec![0xFF, marker];
+            out.extend((payload.len() as u16 + 2).to_be_bytes());
+            out.extend(payload);
+            out
+        }
+
+        #[test]
+        fn rejects_non_jpeg_invalid_values_and_extended_xmp() {
+            let e = edit(&[(TextField::City, Some("Rom"))], vec![]);
+            assert_eq!(edit_jpeg_bytes(b"GIF89a", &e), Err(EditError::NotJpeg));
+            let data = jpeg(Some(&exif()), None, None, 100);
+            let bad = edit(&[(TextField::Urgency, Some("9"))], vec![]);
+            assert!(matches!(edit_jpeg_bytes(&data, &bad), Err(EditError::Invalid(_))));
+            // an extended XMP segment after the main packet
+            let main = xmp_packet("<photoshop:City>Alt</photoshop:City>");
+            let data = jpeg(Some(&exif()), None, Some(&main), 100);
+            let mut ext = b"http://ns.adobe.com/xmp/extension/\0".to_vec();
+            ext.extend([b'0'; 32]);
+            ext.extend([0, 0, 0, 10, 0, 0, 0, 0]);
+            ext.extend(b"<x:xmpmeta");
+            let mut with_ext = data[..2].to_vec();
+            with_ext.extend(segment(0xE1, &ext));
+            with_ext.extend(&data[2..]);
+            assert_eq!(edit_jpeg_bytes(&with_ext, &e), Err(EditError::ExtendedXmp));
+        }
+
+        #[test]
+        fn empty_edit_returns_the_bytes_unchanged() {
+            let data = jpeg(Some(&exif()), None, Some(&xmp_packet("")), 100);
+            assert_eq!(edit_jpeg_bytes(&data, &Edit::default()).unwrap(), data);
+        }
+
+        #[test]
+        fn foreign_xmp_and_other_segments_survive() {
+            let x = xmp_packet(
+                "<crs:Exposure2012 xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\">+0.35</crs:Exposure2012>\n\
+                 <unk:Thing xmlns:unk=\"urn:unknown\" unk:a=\"1\"><unk:b>2</unk:b></unk:Thing>",
+            )
+            .replace(
+                "<rdf:Description rdf:about=\"\"",
+                "<rdf:Description rdf:about=\"\" photoshop:City=\"X\" xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\" crs:Version=\"15.0\"",
+            );
+            let data = jpeg(Some(&exif()), None, Some(&x), 1000);
+            let e = edit(
+                &[(TextField::City, Some("Rom")), (TextField::Event, Some("Fest"))],
+                vec![],
+            );
+            let out = edit_jpeg_bytes(&data, &e).unwrap();
+            let packet = String::from_utf8_lossy(&out);
+            for kept in [
+                "<crs:Exposure2012 xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\">+0.35</crs:Exposure2012>",
+                "<unk:Thing xmlns:unk=\"urn:unknown\" unk:a=\"1\"><unk:b>2</unk:b></unk:Thing>",
+                "crs:Version=\"15.0\"",
+            ] {
+                assert!(packet.contains(kept), "lost {kept}");
+            }
+            assert!(!packet.contains("photoshop:City=\"X\""));
+            let ex = extract_jpeg_bytes(&out).unwrap();
+            assert_eq!(ex.meta.city.as_deref(), Some("Rom"));
+            assert_eq!(ex.meta.event.as_deref(), Some("Fest"));
+            assert_eq!(xmp(&ex, "photoshop:City"), ["Rom"]);
+            assert_eq!(ex.meta.model.as_deref(), Some("EOS R5"));
+            // Exif segment and everything from the tables on are byte-identical
+            let exif_seg = segment(0xE1, &[b"Exif\0\0".as_slice(), &exif()].concat());
+            assert!(out.starts_with(&[&[0xFF, 0xD8][..], &exif_seg].concat()));
+            assert_eq!(tail(&out), tail(&data));
+        }
+
+        #[test]
+        fn xmp_only_fields_create_no_app13() {
+            let data = jpeg(Some(&exif()), None, None, 100);
+            let e = edit(
+                &[(TextField::Event, Some("Fest")), (TextField::UsageTerms, Some("Web"))],
+                vec![(ListField::Persons, ListEdit::Replace(strings(&["Anna"])))],
+            );
+            let out = edit_jpeg_bytes(&data, &e).unwrap();
+            assert!(!has_marker(&out, 0xED, b"Photoshop 3.0\0"));
+            assert!(has_marker(&out, APP1, XMP_SIG));
+            let ex = extract_jpeg_bytes(&out).unwrap();
+            assert_eq!(ex.meta.event.as_deref(), Some("Fest"));
+            assert_eq!(ex.persons, ["Anna"]);
+            // clearing an IIM field of a file without IIM creates none either
+            let e = edit(&[(TextField::City, None)], vec![]);
+            assert!(!has_marker(
+                &edit_jpeg_bytes(&data, &e).unwrap(),
+                0xED,
+                b"Photoshop 3.0\0"
+            ));
+        }
+
+        #[test]
+        fn iim_field_creates_app13_and_xmp() {
+            let data = jpeg(Some(&exif()), None, None, 100);
+            let e = edit(&[(TextField::City, Some("Rom"))], vec![]);
+            let out = edit_jpeg_bytes(&data, &e).unwrap();
+            let ex = extract_jpeg_bytes(&out).unwrap();
+            assert_eq!(iptc(&ex, "2:90 City"), ["Rom"]);
+            assert_eq!(xmp(&ex, "photoshop:City"), ["Rom"]);
+            assert_eq!(tail(&out), tail(&data));
+        }
+
+        /// Review focus 3: IIM changed by a legacy tool (stale digest), IIM and XMP disagree.
+        fn stale_file() -> Vec<u8> {
+            let iim = iptc_iim(&[
+                (1, 90, b"\x1b%G"),
+                (2, 5, b"Iim Titel"),
+                (2, 90, b"Alt"),
+                (2, 25, b"iim1"),
+                (2, 25, b"iim2"),
+                (2, 110, b"Iim Credit"),
+            ]);
+            let x = xmp_packet(
+                "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Xmp Titel</rdf:li></rdf:Alt></dc:title>\n\
+                 <photoshop:City>Neu</photoshop:City>\n<photoshop:Headline>Nur XMP</photoshop:Headline>\n\
+                 <dc:subject><rdf:Bag><rdf:li>xmp1</rdf:li></rdf:Bag></dc:subject>",
+            );
+            jpeg(Some(&exif()), Some(&photoshop_irb(&iim, Some([0; 16]))), Some(&x), 100)
+        }
+
+        #[test]
+        fn stale_digest_edit_keeps_what_extraction_showed() {
+            let data = stale_file();
+            let before = extract_jpeg_bytes(&data).unwrap();
+            assert_eq!(before.meta.title.as_deref(), Some("Iim Titel"));
+            assert_eq!(before.meta.city.as_deref(), Some("Alt"));
+            assert_eq!(before.keywords, ["iim1", "iim2"]);
+            for e in [
+                // an IIM field: the IIM block is rewritten and gets a valid digest
+                edit(&[(TextField::Credit, Some("Neuer Credit"))], vec![]),
+                // an XMP-only field: the IIM block stays as it is
+                edit(&[(TextField::Event, Some("Fest"))], vec![]),
+            ] {
+                let out = edit_jpeg_bytes(&data, &e).unwrap();
+                let after = extract_jpeg_bytes(&out).unwrap();
+                let mut expected = before.clone();
+                match e.texts[0].0 {
+                    TextField::Credit => expected.meta.credit = Some("Neuer Credit".into()),
+                    _ => expected.meta.event = Some("Fest".into()),
+                }
+                assert_eq!(after.meta, expected.meta, "{e:?}");
+                assert_eq!(after.keywords, expected.keywords);
+                assert_eq!(after.persons, expected.persons);
+                assert_eq!(after.categories, expected.categories);
+            }
+        }
+
+        #[test]
+        fn stale_digest_edit_of_a_disagreeing_field() {
+            let data = stale_file();
+            let e = edit(&[(TextField::City, Some("Mailand"))], vec![]);
+            let after = extract_jpeg_bytes(&edit_jpeg_bytes(&data, &e).unwrap()).unwrap();
+            assert_eq!(after.meta.city.as_deref(), Some("Mailand"));
+            assert_eq!(iptc(&after, "2:90 City"), ["Mailand"]);
+            assert_eq!(xmp(&after, "photoshop:City"), ["Mailand"]);
+            assert_eq!(after.meta.title.as_deref(), Some("Iim Titel"));
+            assert_eq!(after.meta.headline.as_deref(), Some("Nur XMP"));
+            assert_eq!(after.keywords, ["iim1", "iim2"]);
+        }
+
+        #[test]
+        fn clearing_a_field_removes_it_from_iim_and_xmp() {
+            let iim = iptc_iim(&[(2, 90, b"Rom"), (2, 5, b"Titel")]);
+            let x = xmp_packet("<photoshop:City>Rom</photoshop:City>");
+            let data = jpeg(None, Some(&photoshop_irb(&iim, Some(digest(&iim)))), Some(&x), 100);
+            let e = edit(&[(TextField::City, None)], vec![]);
+            let after = extract_jpeg_bytes(&edit_jpeg_bytes(&data, &e).unwrap()).unwrap();
+            assert_eq!(after.meta.city, None);
+            assert!(iptc(&after, "2:90 City").is_empty());
+            assert!(xmp(&after, "photoshop:City").is_empty());
+            assert_eq!(iptc(&after, "2:5 ObjectName"), ["Titel"]);
+            assert_eq!(after.meta.title.as_deref(), Some("Titel"));
+        }
+
+        #[test]
+        fn keyword_change_on_keywords_only_in_iim() {
+            let iim = iptc_iim(&[(2, 25, b"Rom"), (2, 25, b"Urlaub"), (2, 25, b"Italien")]);
+            let data = jpeg(Some(&exif()), Some(&photoshop_irb(&iim, None)), None, 100);
+            let e = edit(
+                &[],
+                vec![(
+                    ListField::Keywords,
+                    ListEdit::Change {
+                        add: strings(&["Meer"]),
+                        remove: strings(&["urlaub"]),
+                    },
+                )],
+            );
+            let after = extract_jpeg_bytes(&edit_jpeg_bytes(&data, &e).unwrap()).unwrap();
+            assert_eq!(after.keywords, ["Rom", "Italien", "Meer"]);
+            assert_eq!(iptc(&after, "2:25 Keywords"), ["Rom", "Italien", "Meer"]);
+            assert_eq!(xmp(&after, "dc:subject"), ["Rom", "Italien", "Meer"]);
+        }
+
+        /// Review focus 2: Latin-1 IIM without 1:90.
+        #[test]
+        fn latin1_iim_reads_back_as_utf8() {
+            let iim = iptc_iim(&[(2, 90, b"M\xfcnchen"), (2, 120, b"Gr\xfc\xdfe")]);
+            let data = jpeg(None, Some(&photoshop_irb(&iim, None)), None, 100);
+            let before = extract_jpeg_bytes(&data).unwrap();
+            assert_eq!(before.meta.city.as_deref(), Some("München"));
+            let e = edit(&[(TextField::Title, Some("Über"))], vec![]);
+            let after = extract_jpeg_bytes(&edit_jpeg_bytes(&data, &e).unwrap()).unwrap();
+            assert_eq!(after.meta.city.as_deref(), Some("München"));
+            assert_eq!(after.meta.description.as_deref(), Some("Grüße"));
+            assert_eq!(iptc(&after, "2:5 ObjectName"), ["Über"]);
+            assert_eq!(iptc(&after, "2:90 City"), ["München"]);
+        }
+
+        #[test]
+        fn too_large_xmp_is_refused() {
+            let data = jpeg(None, None, None, 100);
+            let huge = "x".repeat(70_000);
+            let e = edit(&[(TextField::Description, Some(&huge))], vec![]);
+            assert_eq!(edit_jpeg_bytes(&data, &e), Err(EditError::XmpTooLarge));
+        }
+
+        #[test]
+        fn long_values_verify_against_what_extraction_keeps() {
+            // the XMP parser keeps 1024 bytes of a value: the verification accepts that
+            let data = jpeg(None, None, None, 100);
+            let long = "ü".repeat(1500);
+            let e = edit(&[(TextField::Description, Some(&long))], vec![]);
+            let out = edit_jpeg_bytes(&data, &e).unwrap();
+            assert!(String::from_utf8_lossy(&out).contains(&long), "stored in full");
+        }
+
+        #[test]
+        fn irb_over_several_segments_round_trips() {
+            // a big foreign resource (e.g. a thumbnail) makes the IRB span several APP13 segments
+            let iim = iptc_iim(&[(2, 90, b"Rom")]);
+            let mut irb = photoshop_irb(&iim, Some(digest(&iim)));
+            irb.extend(b"8BIM");
+            irb.extend(0x0409u16.to_be_bytes());
+            irb.extend([0, 0]);
+            irb.extend(64_000u32.to_be_bytes());
+            irb.extend(vec![7u8; 64_000]);
+            let data = jpeg(None, Some(&irb), None, 100);
+            let big = "Stichwort".to_string();
+            let e = edit(
+                &[(TextField::Description, Some(&"d".repeat(1900)))],
+                vec![(ListField::Keywords, ListEdit::Replace(vec![big.clone()]))],
+            );
+            let out = edit_jpeg_bytes(&data, &e).unwrap();
+            let parts = jpeg::split_jpeg(&out).unwrap();
+            assert_eq!(parts.payloads(0xED, b"Photoshop 3.0\0").len(), 2);
+            let after = extract_jpeg_bytes(&out).unwrap();
+            assert_eq!(after.meta.city.as_deref(), Some("Rom"));
+            assert_eq!(iptc(&after, "2:25 Keywords"), [big]);
+        }
     }
 
     #[test]

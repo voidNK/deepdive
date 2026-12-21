@@ -181,7 +181,41 @@ pub fn extract_file(path: &Path, kind: FileKind, tools: &Tools) -> Result<Extrac
             }
         }
     }
+    merge_sources(src, kind, &mut ex)?;
 
+    // video RAW (braw, r3d, ...): ffprobe cannot read it, the file keeps its file data only
+    if kind == FileKind::Video && !is_raw_video_ext(&ext) && tools.ffprobe.is_some() {
+        let res = ffprobe::run_ffprobe(tools, path).and_then(|json| ffprobe::parse_ffprobe_json(&json, &mut ex));
+        if let Err(e) = res {
+            // a timeout is I/O-class (stalled share): surface it so the file is retried, not stored as "done"
+            if e.chain().any(|c| c.is::<tool::ToolTimeout>()) {
+                return Err(e);
+            }
+            let msg = format!("{e:#}");
+            ex.tags
+                .push(file_tag("ffprobe_error", msg.chars().take(500).collect(), None));
+        }
+    }
+    sanitize(&mut ex);
+    Ok(ex)
+}
+
+/// The metadata of JPEG bytes in memory, read and merged exactly like [`extract_file`] reads a `.jpg` (same read
+/// limit), without the file data tags and without the thumbnail.
+pub(crate) fn extract_jpeg_bytes(data: &[u8]) -> Result<Extracted> {
+    let mut src = Sources::default();
+    let mut r = BoundedReader::new(Cursor::new(data), MAX_META_READ);
+    src.add_segments(jpeg::read_jpeg_segments(&mut r)?);
+    let mut ex = Extracted::default();
+    merge_sources(src, FileKind::Image, &mut ex)?;
+    ex.thumb = None;
+    sanitize(&mut ex);
+    Ok(ex)
+}
+
+/// Parses XMP and IPTC of `src` and merges all sources into `ex` (EXIF normalization, IPTC/XMP merge, date
+/// fallback, raw tags). Errors only for an image whose sources all failed to parse.
+fn merge_sources(mut src: Sources, kind: FileKind, ex: &mut Extracted) -> Result<()> {
     let mut xmp_tags = Vec::new();
     let mut xmp_starts = xmp::ItemStarts::new();
     if let Some(x) = &src.xmp {
@@ -226,7 +260,7 @@ pub fn extract_file(path: &Path, kind: FileKind, tools: &Tools) -> Result<Extrac
     {
         (ex.meta.width, ex.meta.height) = (Some(w), Some(h));
     }
-    normalize::apply_iptc_xmp_items(iim.as_ref(), &xmp_tags, &xmp_starts, &mut ex);
+    normalize::apply_iptc_xmp_items(iim.as_ref(), &xmp_tags, &xmp_starts, ex);
     normalize::apply_date_fallback(iim.as_ref(), &xmp_tags, &mut ex.meta);
     ex.thumb = src.thumb;
     ex.tags.extend(src.exif);
@@ -234,22 +268,7 @@ pub fn extract_file(path: &Path, kind: FileKind, tools: &Tools) -> Result<Extrac
         ex.tags.extend(i.tags);
     }
     ex.tags.extend(xmp_tags);
-
-    // video RAW (braw, r3d, ...): ffprobe cannot read it, the file keeps its file data only
-    if kind == FileKind::Video && !is_raw_video_ext(&ext) && tools.ffprobe.is_some() {
-        let res = ffprobe::run_ffprobe(tools, path).and_then(|json| ffprobe::parse_ffprobe_json(&json, &mut ex));
-        if let Err(e) = res {
-            // a timeout is I/O-class (stalled share): surface it so the file is retried, not stored as "done"
-            if e.chain().any(|c| c.is::<tool::ToolTimeout>()) {
-                return Err(e);
-            }
-            let msg = format!("{e:#}");
-            ex.tags
-                .push(file_tag("ffprobe_error", msg.chars().take(500).collect(), None));
-        }
-    }
-    sanitize(&mut ex);
-    Ok(ex)
+    Ok(())
 }
 
 /// Removes NUL characters from every text value (PostgreSQL rejects them in `text`; IIM, TIFF ASCII and container
