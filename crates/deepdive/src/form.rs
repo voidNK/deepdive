@@ -91,6 +91,76 @@ pub enum Field {
     Tag(usize),
 }
 
+/// One variant per value the form holds, for counting the active filters of a tab (see [`SearchForm::is_active`]).
+/// Not the error marking ([`Field`]); the sort is no filter and is not listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormValue {
+    Text,
+    IsoMin,
+    IsoMax,
+    FNumberMin,
+    FNumberMax,
+    ExposureMin,
+    ExposureMax,
+    FocalMin,
+    FocalMax,
+    SizeMbMin,
+    SizeMbMax,
+    MinMegapixels,
+    DurationMin,
+    DurationMax,
+    Persons,
+    Event,
+    Category,
+    Sublocation,
+    City,
+    Region,
+    Country,
+    Creator,
+    Credit,
+    Caption,
+    JobId,
+    PathContains,
+    Title,
+    Headline,
+    Copyright,
+    CreatorTitle,
+    Instructions,
+    CountryCode,
+    SupplementalCategory,
+    DescriptionWriter,
+    UsageTerms,
+    CopyrightOwner,
+    CreatorContact,
+    Genre,
+    SceneCodes,
+    SubjectCodes,
+    Organisations,
+    LocationShown,
+    LocationCreated,
+    DigitalSourceType,
+    ModelRelease,
+    PropertyRelease,
+    TakenFrom,
+    TakenTo,
+    Type,
+    HideRaw,
+    Keywords,
+    Make,
+    Model,
+    Lens,
+    Gps,
+    MaxUrgency,
+    IptcCreatedFrom,
+    IptcCreatedTo,
+    MinRating,
+    MarkStars,
+    MarkColor,
+    OnlyErrors,
+    /// Tag condition row at this index.
+    Tag(usize),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FormError {
     pub field: Field,
@@ -635,7 +705,8 @@ impl SearchForm {
             digital_source_type: s(&q.digital_source_type),
             model_release: s(&q.model_release),
             property_release: s(&q.property_release),
-            max_urgency: q.max_urgency,
+            // the form offers 1-8 only: anything else in a saved search is dropped
+            max_urgency: q.max_urgency.filter(|n| (1..=8).contains(n)),
             iptc_created_from: q.iptc_created_from,
             iptc_created_to: q.iptc_created_to,
             hide_raw: q.hide_raw,
@@ -697,66 +768,80 @@ impl SearchForm {
 }
 
 impl SearchForm {
-    /// Whether the value behind `field` narrows the search (for counters on the form's tabs). Text counts when it
-    /// is not blank; a tag row counts when its key is set; the position fields count with their GPS mode.
-    pub fn is_active(&self, field: Field) -> bool {
+    /// Whether `value` narrows the search (for the counters on the form's tabs). Text counts when it is not blank,
+    /// dates and choices when set, keywords when the list is not empty (`keywords_any` alone does not count), the
+    /// type when it is not "both" (what the query does), the GPS filter in every mode but "any", a tag row when it
+    /// would give a condition. The position fields of the radius and the box are part of `Gps`.
+    pub fn is_active(&self, value: FormValue) -> bool {
         let t = |s: &str| !s.trim().is_empty();
-        match field {
-            Field::TakenFrom => self.taken_from.is_some(),
-            Field::TakenTo => self.taken_to.is_some(),
-            Field::Lat | Field::Lon | Field::RadiusKm => self.gps_mode == GpsMode::Radius,
-            Field::BoxMinLat | Field::BoxMinLon | Field::BoxMaxLat | Field::BoxMaxLon => self.gps_mode == GpsMode::BBox,
-            Field::Text => t(&self.text),
-            Field::IsoMin => t(&self.iso_min),
-            Field::IsoMax => t(&self.iso_max),
-            Field::FNumberMin => t(&self.f_min),
-            Field::FNumberMax => t(&self.f_max),
-            Field::ExposureMin => t(&self.exposure_min),
-            Field::ExposureMax => t(&self.exposure_max),
-            Field::FocalMin => t(&self.focal_min),
-            Field::FocalMax => t(&self.focal_max),
-            Field::SizeMbMin => t(&self.size_mb_min),
-            Field::SizeMbMax => t(&self.size_mb_max),
-            Field::MinMegapixels => t(&self.min_mp),
-            Field::DurationMin => t(&self.duration_min),
-            Field::DurationMax => t(&self.duration_max),
-            Field::Persons => t(&self.persons),
-            Field::Event => t(&self.event),
-            Field::Category => t(&self.category),
-            Field::Sublocation => t(&self.sublocation),
-            Field::City => t(&self.city),
-            Field::Region => t(&self.region),
-            Field::Country => t(&self.country),
-            Field::Creator => t(&self.creator),
-            Field::Credit => t(&self.credit),
-            Field::Caption => t(&self.caption),
-            Field::JobId => t(&self.job_id),
-            Field::PathContains => t(&self.path_contains),
-            Field::Title => t(&self.title),
-            Field::Headline => t(&self.headline),
-            Field::Copyright => t(&self.copyright),
-            Field::CreatorTitle => t(&self.creator_title),
-            Field::Instructions => t(&self.instructions),
-            Field::CountryCode => t(&self.country_code),
-            Field::SupplementalCategory => t(&self.supplemental_category),
-            Field::DescriptionWriter => t(&self.description_writer),
-            Field::UsageTerms => t(&self.usage_terms),
-            Field::CopyrightOwner => t(&self.copyright_owner),
-            Field::CreatorContact => t(&self.creator_contact),
-            Field::Genre => t(&self.genre),
-            Field::SceneCodes => t(&self.scene_codes),
-            Field::SubjectCodes => t(&self.subject_codes),
-            Field::Organisations => t(&self.organisations),
-            Field::LocationShown => t(&self.location_shown),
-            Field::LocationCreated => t(&self.location_created),
-            Field::DigitalSourceType => t(&self.digital_source_type),
-            Field::ModelRelease => t(&self.model_release),
-            Field::PropertyRelease => t(&self.property_release),
-            Field::MaxUrgency => self.max_urgency.is_some(),
-            Field::IptcCreatedFrom => self.iptc_created_from.is_some(),
-            Field::IptcCreatedTo => self.iptc_created_to.is_some(),
-            Field::HideRaw => self.hide_raw,
-            Field::Tag(i) => self.tags.get(i).is_some_and(|r| t(&r.key)),
+        let o = |s: &Option<String>| s.as_deref().is_some_and(t);
+        match value {
+            FormValue::Text => t(&self.text),
+            FormValue::IsoMin => t(&self.iso_min),
+            FormValue::IsoMax => t(&self.iso_max),
+            FormValue::FNumberMin => t(&self.f_min),
+            FormValue::FNumberMax => t(&self.f_max),
+            FormValue::ExposureMin => t(&self.exposure_min),
+            FormValue::ExposureMax => t(&self.exposure_max),
+            FormValue::FocalMin => t(&self.focal_min),
+            FormValue::FocalMax => t(&self.focal_max),
+            FormValue::SizeMbMin => t(&self.size_mb_min),
+            FormValue::SizeMbMax => t(&self.size_mb_max),
+            FormValue::MinMegapixels => t(&self.min_mp),
+            FormValue::DurationMin => t(&self.duration_min),
+            FormValue::DurationMax => t(&self.duration_max),
+            FormValue::Persons => t(&self.persons),
+            FormValue::Event => t(&self.event),
+            FormValue::Category => t(&self.category),
+            FormValue::Sublocation => t(&self.sublocation),
+            FormValue::City => t(&self.city),
+            FormValue::Region => t(&self.region),
+            FormValue::Country => t(&self.country),
+            FormValue::Creator => t(&self.creator),
+            FormValue::Credit => t(&self.credit),
+            FormValue::Caption => t(&self.caption),
+            FormValue::JobId => t(&self.job_id),
+            FormValue::PathContains => t(&self.path_contains),
+            FormValue::Title => t(&self.title),
+            FormValue::Headline => t(&self.headline),
+            FormValue::Copyright => t(&self.copyright),
+            FormValue::CreatorTitle => t(&self.creator_title),
+            FormValue::Instructions => t(&self.instructions),
+            FormValue::CountryCode => t(&self.country_code),
+            FormValue::SupplementalCategory => t(&self.supplemental_category),
+            FormValue::DescriptionWriter => t(&self.description_writer),
+            FormValue::UsageTerms => t(&self.usage_terms),
+            FormValue::CopyrightOwner => t(&self.copyright_owner),
+            FormValue::CreatorContact => t(&self.creator_contact),
+            FormValue::Genre => t(&self.genre),
+            FormValue::SceneCodes => t(&self.scene_codes),
+            FormValue::SubjectCodes => t(&self.subject_codes),
+            FormValue::Organisations => t(&self.organisations),
+            FormValue::LocationShown => t(&self.location_shown),
+            FormValue::LocationCreated => t(&self.location_created),
+            FormValue::DigitalSourceType => t(&self.digital_source_type),
+            FormValue::ModelRelease => t(&self.model_release),
+            FormValue::PropertyRelease => t(&self.property_release),
+            FormValue::TakenFrom => self.taken_from.is_some(),
+            FormValue::TakenTo => self.taken_to.is_some(),
+            FormValue::Type => self.photo != self.video,
+            FormValue::HideRaw => self.hide_raw,
+            FormValue::Keywords => self.keywords.iter().any(|k| t(k)),
+            FormValue::Make => o(&self.make),
+            FormValue::Model => o(&self.model),
+            FormValue::Lens => o(&self.lens),
+            FormValue::Gps => self.gps_mode != GpsMode::Any,
+            FormValue::MaxUrgency => self.max_urgency.is_some(),
+            FormValue::IptcCreatedFrom => self.iptc_created_from.is_some(),
+            FormValue::IptcCreatedTo => self.iptc_created_to.is_some(),
+            FormValue::MinRating => self.min_rating.is_some(),
+            FormValue::MarkStars => self.min_mark_stars.is_some(),
+            FormValue::MarkColor => self.mark_color.is_some(),
+            FormValue::OnlyErrors => self.only_errors,
+            FormValue::Tag(i) => self
+                .tags
+                .get(i)
+                .is_some_and(|r| t(&r.key) && (r.op == TagOp::Exists || t(&r.value))),
         }
     }
 }
@@ -1183,40 +1268,151 @@ mod tests {
         let back = SearchForm::from_query(&q);
         assert_eq!(back.to_query().unwrap(), q);
         assert!(back.hide_raw);
-        for field in [
-            Field::Title,
-            Field::Headline,
-            Field::Copyright,
-            Field::CreatorTitle,
-            Field::Instructions,
-            Field::CountryCode,
-            Field::SupplementalCategory,
-            Field::DescriptionWriter,
-            Field::UsageTerms,
-            Field::CopyrightOwner,
-            Field::CreatorContact,
-            Field::Genre,
-            Field::SceneCodes,
-            Field::SubjectCodes,
-            Field::Organisations,
-            Field::LocationShown,
-            Field::LocationCreated,
-            Field::DigitalSourceType,
-            Field::ModelRelease,
-            Field::PropertyRelease,
-            Field::MaxUrgency,
-            Field::IptcCreatedFrom,
-            Field::IptcCreatedTo,
-            Field::HideRaw,
+        for value in [
+            FormValue::Title,
+            FormValue::Headline,
+            FormValue::Copyright,
+            FormValue::CreatorTitle,
+            FormValue::Instructions,
+            FormValue::CountryCode,
+            FormValue::SupplementalCategory,
+            FormValue::DescriptionWriter,
+            FormValue::UsageTerms,
+            FormValue::CopyrightOwner,
+            FormValue::CreatorContact,
+            FormValue::Genre,
+            FormValue::SceneCodes,
+            FormValue::SubjectCodes,
+            FormValue::Organisations,
+            FormValue::LocationShown,
+            FormValue::LocationCreated,
+            FormValue::DigitalSourceType,
+            FormValue::ModelRelease,
+            FormValue::PropertyRelease,
+            FormValue::HideRaw,
+            FormValue::MaxUrgency,
+            FormValue::IptcCreatedFrom,
+            FormValue::IptcCreatedTo,
         ] {
-            assert!(f.is_active(field), "{field:?}");
-            assert!(!SearchForm::default().is_active(field), "{field:?}");
+            assert!(f.is_active(value), "{value:?}");
+            assert!(!SearchForm::default().is_active(value), "{value:?}");
         }
         let blank = SearchForm {
             title: "  ".into(),
             ..Default::default()
         };
-        assert!(!blank.is_active(Field::Title));
+        assert!(!blank.is_active(FormValue::Title));
+    }
+
+    #[test]
+    fn every_value_of_the_form_counts_when_set() {
+        use FormValue as V;
+        let d = NaiveDate::from_ymd_opt(2024, 1, 1);
+        let s = |x: &str| x.to_string();
+        type Set = fn(&mut SearchForm);
+        let cases: Vec<(FormValue, Set)> = vec![
+            (V::Text, |f| f.text = "a".into()),
+            (V::IsoMin, |f| f.iso_min = "1".into()),
+            (V::FocalMax, |f| f.focal_max = "1".into()),
+            (V::SizeMbMin, |f| f.size_mb_min = "1".into()),
+            (V::MinMegapixels, |f| f.min_mp = "1".into()),
+            (V::DurationMax, |f| f.duration_max = "1".into()),
+            (V::Persons, |f| f.persons = "a".into()),
+            (V::City, |f| f.city = "a".into()),
+            (V::PathContains, |f| f.path_contains = "a".into()),
+            (V::Make, |f| f.make = Some("a".into())),
+            (V::Model, |f| f.model = Some("a".into())),
+            (V::Lens, |f| f.lens = Some("a".into())),
+            (V::MinRating, |f| f.min_rating = Some(3)),
+            (V::MarkStars, |f| f.min_mark_stars = Some(3)),
+            (V::MarkColor, |f| f.mark_color = Some(MarkColor::Red)),
+            (V::OnlyErrors, |f| f.only_errors = true),
+            (V::Keywords, |f| f.keywords = vec!["a".into()]),
+        ];
+        for (value, set) in cases {
+            let mut f = SearchForm::default();
+            assert!(!f.is_active(value), "{value:?} default");
+            set(&mut f);
+            assert!(f.is_active(value), "{value:?} set");
+        }
+        let f = SearchForm {
+            taken_from: d,
+            ..Default::default()
+        };
+        assert!(f.is_active(V::TakenFrom) && !f.is_active(V::TakenTo));
+        // blank text and blank choices do not count
+        let blank = SearchForm {
+            text: s("  "),
+            make: Some(s(" ")),
+            ..Default::default()
+        };
+        assert!(!blank.is_active(V::Text) && !blank.is_active(V::Make));
+        // sort and keywords_any alone are no filters
+        let none = SearchForm {
+            keywords_any: true,
+            sort: SortField::Size,
+            sort_desc: false,
+            ..Default::default()
+        };
+        assert!(!none.is_active(V::Keywords));
+    }
+
+    #[test]
+    fn type_counts_when_it_differs_from_both() {
+        let t = |photo, video| SearchForm {
+            photo,
+            video,
+            ..Default::default()
+        };
+        assert!(!t(true, true).is_active(FormValue::Type));
+        assert!(t(true, false).is_active(FormValue::Type));
+        assert!(t(false, true).is_active(FormValue::Type));
+        // both off: the query takes everything
+        assert!(!t(false, false).is_active(FormValue::Type));
+        assert!(t(false, false).to_query().unwrap().kinds.is_empty());
+    }
+
+    #[test]
+    fn gps_counts_in_every_mode_but_any() {
+        for (mode, on) in [
+            (GpsMode::Any, false),
+            (GpsMode::Has, true),
+            (GpsMode::Missing, true),
+            (GpsMode::Radius, true),
+            (GpsMode::BBox, true),
+        ] {
+            let f = SearchForm {
+                gps_mode: mode,
+                ..Default::default()
+            };
+            assert_eq!(f.is_active(FormValue::Gps), on, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn tag_rows_count_when_they_would_give_a_condition() {
+        let f = SearchForm {
+            tags: vec![
+                row("K", TagOp::Exists, ""),
+                row("K", TagOp::Eq, "v"),
+                row("K", TagOp::Eq, " "),
+                row(" ", TagOp::Exists, ""),
+            ],
+            ..Default::default()
+        };
+        let on: Vec<_> = (0..5).map(|i| f.is_active(FormValue::Tag(i))).collect();
+        assert_eq!(on, [true, true, false, false, false]);
+    }
+
+    #[test]
+    fn urgency_out_of_range_in_a_saved_search_is_dropped() {
+        for (n, want) in [(0u8, None), (1, Some(1)), (8, Some(8)), (9, None), (200, None)] {
+            let q = Query {
+                max_urgency: Some(n),
+                ..Query::default()
+            };
+            assert_eq!(SearchForm::from_query(&q).max_urgency, want, "{n}");
+        }
     }
 
     #[test]
