@@ -9,6 +9,18 @@
 - Several files: Ctrl-click, Shift-click, Ctrl+A (all hits of the search, not only the loaded ones) and Esc select
   files; "Edit N files" adds or removes keywords, persons and supplemental categories and sets or clears fields,
   with confirmation, progress, cancel and a summary.
+- Edit mode safeguards:
+  - List edits only add or remove the entries you changed, so keywords and persons the index does not know yet
+    stay in the file. A file whose metadata has not been read yet cannot be edited.
+  - Saving is refused if the file changed since deepdive last indexed it; update the index of its folder first.
+  - Texts longer than 1024 bytes are shown read-only in the editor, so they are never cut.
+  - An index run that read a file before your edit cannot overwrite the edit with the old values.
+  - Editing several files leaves the files untouched where nothing would change, and the summary counts them as
+    unchanged.
+  - Embedded extra images (MPF, e.g. camera previews or depth maps) stay intact.
+  - A clear message when another program holds the file open.
+  - Symbolic links are followed, so the real file is edited and the link stays.
+  - The file is replaced, so on network shares its creation time and permissions may change.
 - IPTC blocks split over several APP13 segments are now read completely.
 - The promise "deepdive never writes into your media folders" now holds unless edit mode is on and you click Save or
   Apply.
