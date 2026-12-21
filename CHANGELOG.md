@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-rc.11 – 2026-12-21 (pre-release)
 
 - Edit mode: a new setting (off by default) lets you edit the IPTC fields of JPEG files from the details and the
   lightbox (key E). The metadata is written safely (temporary file, checked, then replaced; the original stays
