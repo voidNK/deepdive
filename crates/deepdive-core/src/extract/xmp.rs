@@ -27,6 +27,10 @@ const KNOWN_NS: &[(&str, &str)] = &[
     (RDF_NS, "rdf"),
 ];
 
+/// Where the items of XMP arrays begin: (index of the item's first tag, key of the array property). Lets the
+/// normalizer tell the items of an array of structs apart; not stored.
+pub type ItemStarts = Vec<(usize, String)>;
+
 #[derive(Default)]
 struct Node {
     uri: String,
@@ -176,7 +180,7 @@ fn is_plain_attr(uri: &str) -> bool {
 }
 
 /// Emits tags for the property element `node`, whose full key path is `key`.
-fn walk_property(node: &Node, key: &str, out: &mut Vec<RawTag>) {
+fn walk_property(node: &Node, key: &str, out: &mut Vec<RawTag>, starts: &mut ItemStarts) {
     let container = node
         .children
         .iter()
@@ -192,15 +196,16 @@ fn walk_property(node: &Node, key: &str, out: &mut Vec<RawTag>) {
             });
         }
         for li in items {
-            walk_value(li, key, out);
+            starts.push((out.len(), key.to_string()));
+            walk_value(li, key, out, starts);
         }
         return;
     }
-    walk_value(node, key, out);
+    walk_value(node, key, out, starts);
 }
 
 /// Value of a property or `rdf:li`: either a struct (fields below it) or plain text.
-fn walk_value(node: &Node, key: &str, out: &mut Vec<RawTag>) {
+fn walk_value(node: &Node, key: &str, out: &mut Vec<RawTag>, starts: &mut ItemStarts) {
     let mut fields: Vec<&Node> = Vec::new();
     let mut field_attrs: Vec<&(String, String, String, String)> = Vec::new();
     for c in &node.children {
@@ -221,7 +226,7 @@ fn walk_value(node: &Node, key: &str, out: &mut Vec<RawTag>) {
         push_tag(out, &format!("{key}/{}", a.2), &a.3);
     }
     for f in fields {
-        walk_property(f, &format!("{key}/{}", f.key), out);
+        walk_property(f, &format!("{key}/{}", f.key), out, starts);
     }
 }
 
@@ -238,28 +243,34 @@ fn collect_descriptions<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
 /// Parses an XMP packet into raw tags (`prefix:Name`, structs as `prefix:Struct/prefix:Field`).
 /// Array items (`rdf:Bag/Seq/Alt`) become one tag each. Malformed XML is an error.
 pub fn parse_xmp(xml: &str) -> Result<Vec<RawTag>> {
+    parse_xmp_items(xml).map(|(tags, _)| tags)
+}
+
+/// Like [`parse_xmp`], plus where the items of arrays begin (see [`ItemStarts`]).
+pub fn parse_xmp_items(xml: &str) -> Result<(Vec<RawTag>, ItemStarts)> {
     let roots = parse_tree(xml)?;
     let mut descs = Vec::new();
     for r in &roots {
         collect_descriptions(r, &mut descs);
     }
     let mut out = Vec::new();
+    let mut starts = ItemStarts::new();
     for d in descs {
         for a in d.attrs.iter().filter(|a| is_plain_attr(&a.0)) {
             push_tag(&mut out, &a.2, &a.3);
         }
         for c in &d.children {
-            walk_property(c, &c.key, &mut out);
+            walk_property(c, &c.key, &mut out, &mut starts);
         }
     }
-    Ok(out)
+    Ok((out, starts))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::extract::iptc::{Iim, parse_iim};
-    use crate::extract::normalize::apply_iptc_xmp;
+    use crate::extract::normalize::{apply_iptc_xmp, apply_iptc_xmp_items};
     use crate::model::{Extracted, TagNs};
     use deepdive_testkit::{iptc_iim, xmp_packet};
 
@@ -476,6 +487,32 @@ mod tests {
         assert!(
             tags.iter()
                 .any(|t| t.key == "plus:CopyrightOwner/plus:CopyrightOwnerName")
+        );
+    }
+
+    #[test]
+    fn partial_location_items_keep_their_own_fields() {
+        let x = with_desc_attrs(
+            xmp_packet(
+                r#"<ext:LocationShown><rdf:Bag>
+<rdf:li rdf:parseType="Resource"><ext:CountryName>Italien</ext:CountryName></rdf:li>
+<rdf:li rdf:parseType="Resource"><ext:City>Paris</ext:City><ext:CountryName>Frankreich</ext:CountryName><ext:CountryCode>FR</ext:CountryCode></rdf:li>
+<rdf:li rdf:parseType="Resource"><ext:Sublocation>Hafen</ext:Sublocation></rdf:li>
+</rdf:Bag></ext:LocationShown>"#,
+            ),
+            NEW_NS,
+        );
+        let (tags, starts) = parse_xmp_items(&x).unwrap();
+        let mut ex = Extracted::default();
+        apply_iptc_xmp_items(None, &tags, &starts, &mut ex);
+        assert_eq!(
+            ex.meta.location_shown.as_deref(),
+            Some("Italien; Paris, Frankreich; Hafen")
+        );
+        // the stored raw tags are unchanged by the item bookkeeping
+        assert!(
+            tags.iter()
+                .any(|t| t.key == "Iptc4xmpExt:LocationShown/Iptc4xmpExt:City")
         );
     }
 

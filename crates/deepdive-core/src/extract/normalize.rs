@@ -1,6 +1,7 @@
 use chrono::{FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone as _};
 
 use super::iptc::Iim;
+use super::xmp::ItemStarts;
 use crate::model::{Extracted, MediaMeta, RawTag};
 
 fn find<'a>(tags: &'a [RawTag], key: &str) -> Option<&'a RawTag> {
@@ -334,27 +335,30 @@ fn struct_joined(tags: &[RawTag], base: &str, fields: &[&str]) -> Option<String>
     Some(v.join(", ")).filter(|s| !s.is_empty())
 }
 
-/// Like [`struct_joined`] for an array of structs (one tag per field, items one after the other): an item ends when
-/// one of its fields repeats. The items are joined by "; ".
-fn struct_array_joined(tags: &[RawTag], base: &str, fields: &[&str]) -> Option<String> {
+/// Like [`struct_joined`] for an array of structs (one tag per field, items one after the other). The items are
+/// joined by "; ". The parser's `starts` say where an item begins; without them (none for `base`) an item ends
+/// when any of its sub-keys repeats.
+fn struct_array_joined(tags: &[RawTag], starts: &ItemStarts, base: &str, fields: &[&str]) -> Option<String> {
     let prefix = format!("{base}/");
+    let exact = starts.iter().any(|(_, k)| k == base);
     let mut items: Vec<Vec<Option<String>>> = Vec::new();
-    for t in tags {
-        let Some(i) = t
-            .key
-            .strip_prefix(&prefix)
-            .and_then(|f| fields.iter().position(|x| *x == f))
-        else {
+    let mut seen: Vec<&str> = Vec::new();
+    for (idx, t) in tags.iter().enumerate() {
+        let Some(sub) = t.key.strip_prefix(&prefix) else {
             continue;
         };
-        let v = t.val_text.trim();
-        if v.is_empty() {
-            continue;
-        }
-        if items.last().is_none_or(|it| it[i].is_some()) {
+        let boundary = if exact {
+            starts.iter().any(|(i, k)| *i == idx && k == base)
+        } else {
+            seen.contains(&sub)
+        };
+        if boundary || items.is_empty() {
             items.push(vec![None; fields.len()]);
+            seen.clear();
         }
-        if let Some(it) = items.last_mut() {
+        seen.push(sub);
+        let v = t.val_text.trim();
+        if let (Some(i), false, Some(it)) = (fields.iter().position(|x| *x == sub), v.is_empty(), items.last_mut()) {
             it[i] = Some(v.to_string());
         }
     }
@@ -428,7 +432,7 @@ fn fields_from_iim(t: &[RawTag]) -> IptcFields {
     }
 }
 
-fn fields_from_xmp(t: &[RawTag]) -> IptcFields {
+fn fields_from_xmp(t: &[RawTag], starts: &ItemStarts) -> IptcFields {
     IptcFields {
         title: first(t, "dc:title"),
         headline: first(t, "photoshop:Headline"),
@@ -464,8 +468,8 @@ fn fields_from_xmp(t: &[RawTag]) -> IptcFields {
         scene_codes: joined(t, "Iptc4xmpCore:Scene"),
         subject_codes: joined(t, "Iptc4xmpCore:SubjectCode"),
         organisations: joined(t, "Iptc4xmpExt:OrganisationInImageName"),
-        location_shown: struct_array_joined(t, "Iptc4xmpExt:LocationShown", &LOCATION_FIELDS),
-        location_created: struct_array_joined(t, "Iptc4xmpExt:LocationCreated", &LOCATION_FIELDS),
+        location_shown: struct_array_joined(t, starts, "Iptc4xmpExt:LocationShown", &LOCATION_FIELDS),
+        location_created: struct_array_joined(t, starts, "Iptc4xmpExt:LocationCreated", &LOCATION_FIELDS),
         digital_source_type: first(t, "Iptc4xmpExt:DigitalSourceType"),
         model_release: first(t, "plus:ModelReleaseStatus"),
         property_release: first(t, "plus:PropertyReleaseStatus"),
@@ -487,7 +491,12 @@ fn dedup_keep_order(v: Vec<String>) -> Vec<String> {
 /// in only one source is taken from that one. Lists (keywords, persons, categories) are taken
 /// from the winning source if it has any, else from the other; they are deduplicated in order.
 pub fn apply_iptc_xmp(iim: Option<&Iim>, xmp: &[RawTag], ex: &mut Extracted) {
-    let x = fields_from_xmp(xmp);
+    apply_iptc_xmp_items(iim, xmp, &ItemStarts::new(), ex);
+}
+
+/// [`apply_iptc_xmp`] with the array item starts of the XMP parser (exact items for arrays of structs).
+pub fn apply_iptc_xmp_items(iim: Option<&Iim>, xmp: &[RawTag], starts: &ItemStarts, ex: &mut Extracted) {
+    let x = fields_from_xmp(xmp, starts);
     let i = iim.map(|i| fields_from_iim(&i.tags)).unwrap_or_default();
     let (p, s) = if iim.is_some_and(|i| i.digest_matches == Some(false)) {
         (i, x)

@@ -183,11 +183,13 @@ pub fn extract_file(path: &Path, kind: FileKind, tools: &Tools) -> Result<Extrac
     }
 
     let mut xmp_tags = Vec::new();
+    let mut xmp_starts = xmp::ItemStarts::new();
     if let Some(x) = &src.xmp {
-        match xmp::parse_xmp(x) {
-            Ok(t) => {
+        match xmp::parse_xmp_items(x) {
+            Ok((t, s)) => {
                 src.parsed_any = true;
                 xmp_tags = t;
+                xmp_starts = s;
             }
             Err(e) => src.failures.push(e.context("xmp")),
         }
@@ -224,7 +226,7 @@ pub fn extract_file(path: &Path, kind: FileKind, tools: &Tools) -> Result<Extrac
     {
         (ex.meta.width, ex.meta.height) = (Some(w), Some(h));
     }
-    normalize::apply_iptc_xmp(iim.as_ref(), &xmp_tags, &mut ex);
+    normalize::apply_iptc_xmp_items(iim.as_ref(), &xmp_tags, &xmp_starts, &mut ex);
     normalize::apply_date_fallback(iim.as_ref(), &xmp_tags, &mut ex.meta);
     ex.thumb = src.thumb;
     ex.tags.extend(src.exif);
@@ -284,6 +286,19 @@ pub(crate) fn sanitize(ex: &mut Extracted) {
         &mut m.country,
         &mut m.country_code,
         &mut m.event,
+        &mut m.description_writer,
+        &mut m.usage_terms,
+        &mut m.copyright_owner,
+        &mut m.creator_contact,
+        &mut m.genre,
+        &mut m.scene_codes,
+        &mut m.subject_codes,
+        &mut m.organisations,
+        &mut m.location_shown,
+        &mut m.location_created,
+        &mut m.digital_source_type,
+        &mut m.model_release,
+        &mut m.property_release,
     ] {
         if let Some(s) = field {
             clean(s);
@@ -449,6 +464,19 @@ mod tests {
             &m.country,
             &m.country_code,
             &m.event,
+            &m.description_writer,
+            &m.usage_terms,
+            &m.copyright_owner,
+            &m.creator_contact,
+            &m.genre,
+            &m.scene_codes,
+            &m.subject_codes,
+            &m.organisations,
+            &m.location_shown,
+            &m.location_created,
+            &m.digital_source_type,
+            &m.model_release,
+            &m.property_release,
         ]
         .into_iter()
         .flatten()
@@ -470,11 +498,17 @@ mod tests {
             (2, 90, b"Rom\0"),
             (2, 80, b"\0Anna"),
             (2, 15, b"cat\0"),
+            (2, 122, b"Wri\0ter"),
+            (2, 4, b"gen\0"),
+            (2, 12, b"\0code"),
         ]);
         let p = write(&d, "n.jpg", &jpeg(None, Some(&photoshop_irb(&iim, None)), None, 10));
         let ex = extract_file(&p, FileKind::Image, &no_tools()).unwrap();
         let bad: Vec<String> = all_text(&ex).into_iter().filter(|s| s.contains('\0')).collect();
         assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(ex.meta.description_writer.as_deref(), Some("Writer"));
+        assert_eq!(ex.meta.genre.as_deref(), Some("gen"));
+        assert_eq!(ex.meta.subject_codes.as_deref(), Some("code"));
         assert!(ex.keywords.contains(&"ab".to_string()), "{:?}", ex.keywords);
         assert!(!ex.keywords.iter().any(|k| k.is_empty()), "{:?}", ex.keywords);
     }
