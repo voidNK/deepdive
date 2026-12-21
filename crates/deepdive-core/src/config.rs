@@ -39,6 +39,8 @@ pub struct Config {
     pub check_updates: bool,
     /// How many stars the space key gives in the lightbox (1 to 5).
     pub space_stars: u8,
+    /// Edit mode: deepdive may write changed IPTC fields into JPEG files (off by default; only on "Save").
+    pub edit_mode: bool,
     /// The store the index lived in before the last move, kept until the user deletes it (or says to keep it).
     pub old_store: Option<OldStore>,
     /// Outgoing mail (the password lives in the keychain, never here).
@@ -246,6 +248,7 @@ impl Default for Config {
             tile_cache_mb: 500,
             check_updates: true,
             space_stars: 5,
+            edit_mode: false,
             old_store: None,
             mail: MailConfig::default(),
             ollama: OllamaConfig::default(),
@@ -394,6 +397,7 @@ mod tests {
         assert_eq!(c.tile_url, DEFAULT_TILE_URL);
         assert_eq!(c.tile_cache_mb, 500);
         assert!(c.check_updates);
+        assert!(!c.edit_mode, "edit mode is off unless switched on");
         std::fs::write(&p, r#"{"tile_cache_mb": 1}"#).unwrap();
         assert_eq!(Config::load(&p).unwrap().tile_cache_mb, 50, "clamped on load");
         std::fs::write(&p, r#"{"tile_cache_mb": 999999}"#).unwrap();

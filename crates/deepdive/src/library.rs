@@ -155,6 +155,8 @@ pub struct Library {
     pub hold_writes: bool,
     /// The map view: its section, clusters and tile source.
     pub map: MapState,
+    /// The IPTC editor is open (set by the app each frame): the results and the lightbox leave the keys alone.
+    pub editor_open: bool,
     errors: Vec<FormError>,
     gen_no: u64,
     /// Generation of the last space counts asked for (own counter: the counts do not depend on the query).
@@ -256,6 +258,7 @@ fn failure_text(cat: &Catalog, what: &str, error: &str) -> String {
         "search.deleted" => "search.deleted.failed",
         "mark.set" => "mark.failed",
         "thumbs.requeued" => "thumbs.requeued.failed",
+        "edit.saved" => "edit.index_failed",
         "index.reset_failed" => {
             return cat.trf("status.with_detail", &[("text", cat.tr(what)), ("error", error)]);
         }
@@ -306,6 +309,7 @@ impl Library {
             thumbs_job: false,
             hold_writes: false,
             map: MapState::default(),
+            editor_open: false,
             errors: Vec::new(),
             gen_no: 0,
             counts_gen: 0,
@@ -658,6 +662,25 @@ impl Library {
         }
     }
 
+    /// Asks for the details of the selected file again, keeping the shown ones until the answer (after an edit).
+    fn reload_detail(&mut self) {
+        if let Some(id) = self.selected {
+            self.detail_for = Some(id);
+            self.outbox.push(Request::Detail { id });
+        }
+    }
+
+    /// A file's IPTC was written: its new size, mtime and metadata go to the index (held back while the index is
+    /// moved, like every change). The answer (`edit.saved`) says so, reloads the details and searches again.
+    pub fn save_edited(&mut self, id: FileId, written: deepdive_core::edit::Written) {
+        self.outbox.push(Request::SaveEdited {
+            id,
+            size: written.size,
+            mtime: written.mtime,
+            extracted: Box::new(written.extracted),
+        });
+    }
+
     /// Opens a file in the system's program; the app takes `open_request` and opens the file.
     pub fn request_open(&mut self, id: FileId) {
         self.open_request = Some(id);
@@ -898,6 +921,10 @@ impl Library {
                     self.say(text, false, now);
                     if !matches!(what, "search.saved" | "search.deleted" | "thumbs.requeued") {
                         self.research();
+                    }
+                    if what == "edit.saved" {
+                        // asked after the write: the details and the hits show the new values
+                        self.reload_detail();
                     }
                 }
                 Err(e) => {
@@ -1397,6 +1424,60 @@ mod tests {
         lib.hold_writes = false;
         lib.flush(&engine);
         assert!(lib.outbox.is_empty());
+    }
+
+    fn written() -> deepdive_core::edit::Written {
+        deepdive_core::edit::Written {
+            size: 10,
+            mtime: 20,
+            extracted: Default::default(),
+        }
+    }
+
+    #[test]
+    fn an_edited_file_is_saved_held_back_while_moving_and_then_reloaded() {
+        let store: Arc<dyn deepdive_core::store::Store> =
+            Arc::new(deepdive_core::store::SqliteStore::open_in_memory().unwrap());
+        let engine = Engine::start(store, Arc::new(|| {}));
+        let mut lib = lib_with_hits(1);
+        lib.hold_writes = true;
+        lib.save_edited(0, written());
+        lib.flush(&engine);
+        assert!(
+            matches!(
+                lib.outbox.as_slice(),
+                [Request::SaveEdited {
+                    id: 0,
+                    size: 10,
+                    mtime: 20,
+                    ..
+                }]
+            ),
+            "the save waits"
+        );
+        lib.outbox.clear();
+        lib.selected = Some(0);
+        let cat = Catalog::load(deepdive_core::i18n::Lang::En);
+        lib.handle(done("edit.saved", Ok("")), &cat, Instant::now());
+        assert_eq!(
+            lib.status.as_ref().map(|s| (s.text.as_str(), s.error)),
+            Some(("Saved.", false))
+        );
+        assert!(
+            lib.outbox.iter().any(|r| matches!(r, Request::Search { .. })),
+            "searches again"
+        );
+        assert!(
+            lib.outbox.iter().any(|r| matches!(r, Request::Detail { id: 0 })),
+            "reloads the details"
+        );
+        lib.handle(done("edit.saved", Err("disk full")), &cat, Instant::now());
+        let s = lib.status.as_ref().unwrap();
+        assert!(
+            s.error && s.text.contains("disk full") && s.text.contains("index"),
+            "{}",
+            s.text
+        );
     }
 
     #[test]

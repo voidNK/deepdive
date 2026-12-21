@@ -1,6 +1,7 @@
 //! Actions on files: open with the system's default program and reveal in the file manager. Both run on their own
 //! thread (starting a program can block, e.g. on a sleeping NAS); an error comes back as a message for the UI.
-//! deepdive never writes into media folders, it only hands paths to the system.
+//! These actions never write into media folders, they only hand paths to the system (only the opt-in edit mode in
+//! `editing` writes, and only into JPEG files the user edited).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

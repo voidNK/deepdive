@@ -14,6 +14,7 @@ use eframe::egui;
 use crate::actions::{Actions, Launcher, SystemLauncher, UrlOpener, can_open, full_path};
 use crate::cli::Args;
 use crate::dirs::Dirs;
+use crate::editing::{Availability, Editing, Editor, Event, FileWriter, Writer, availability, error_text};
 use crate::engine::Engine;
 use crate::form::similar;
 use crate::gallery::Gallery;
@@ -90,6 +91,8 @@ pub struct App {
     pub(crate) show_info: bool,
     /// Opening files and showing them in the file manager (on threads).
     pub(crate) actions: Actions,
+    /// The IPTC edit mode: the editor window and the thread that checks and writes files.
+    pub editing: Editing,
     /// Downloads map tiles (tests use a fake).
     tile_fetch: Arc<dyn Fetch>,
     /// Text typed into the filter of the raw fields in the details column.
@@ -319,6 +322,7 @@ impl App {
         let mover = Mover::new(dirs.data_dir.clone(), secrets.clone(), notify.clone());
         let saver = ConfigSaver::new(dirs.config_file.clone());
         let actions = Actions::new(Arc::new(SystemLauncher), notify.clone());
+        let editing = Editing::new(Arc::new(FileWriter), notify.clone());
         let notify_for_updater = notify.clone();
         let mut app = App {
             dirs,
@@ -347,6 +351,7 @@ impl App {
             right_open: true,
             show_info: false,
             actions,
+            editing,
             tile_fetch: Arc::new(UreqFetch::new()),
             raw_filter: String::new(),
             raw_cache: Default::default(),
@@ -384,6 +389,7 @@ impl App {
     /// (another password, another backend), so everything that names ids of the current one is forgotten first.
     pub(crate) fn start_open(&mut self) {
         self.lib.store_changed();
+        self.editing.forget();
         self.lib_store = None;
         self.open_again();
     }
@@ -811,6 +817,7 @@ impl App {
         self.settings_changed();
         if !copied {
             self.lib.store_changed();
+            self.editing.forget();
         }
         let live = matches!(self.state, StoreState::Ready(_)) && self.engine.is_some();
         if live && self.index.replace_store(store.clone()) {
@@ -1039,6 +1046,7 @@ impl App {
                     self.lib.load_saved(&query);
                 }
             }
+            Intent::Edit => self.start_edit(),
         }
     }
 
@@ -1054,6 +1062,84 @@ impl App {
             let text = self.cat.trf("action.failed", &[("error", &error)]);
             self.lib.notice(text, true, Instant::now());
         }
+    }
+
+    /// Replaces what checks and writes files in edit mode (tests use a recording writer).
+    pub fn set_edit_writer(&mut self, writer: Arc<dyn Writer>) {
+        self.editing.set_writer(writer);
+    }
+
+    /// What the "Edit" button of file `id` does; `None` while edit mode is off or the details of `id` are not loaded
+    /// (the editor is filled from them).
+    pub(crate) fn edit_availability(&self, id: deepdive_core::model::FileId) -> Option<Availability> {
+        let detail = self.lib.detail.as_ref().filter(|d| d.id == id)?;
+        if !self.cfg.edit_mode {
+            return None;
+        }
+        let reachable = self.lib.root(detail.root_id).is_some_and(can_open);
+        let (check, checking) = self.editing.check_of(id);
+        Some(availability(
+            self.is_demo(),
+            &detail.rel_path,
+            reachable,
+            self.lib.hold_writes,
+            check,
+            checking,
+        ))
+    }
+
+    /// "Edit" for the file of the details: checks it on the edit thread; the editor opens when it passes.
+    pub(crate) fn start_edit(&mut self) {
+        let Some(detail) = &self.lib.detail else { return };
+        if self.editing.is_open() || self.edit_availability(detail.id) != Some(Availability::Ready) {
+            return;
+        }
+        let Some(root) = self.lib.root(detail.root_id) else {
+            return;
+        };
+        let path = full_path(root, &detail.rel_path);
+        self.editing.request(detail.id, path);
+    }
+
+    /// "Save" in the editor: writes the changed fields, never in demo mode, outside edit mode or while the index is
+    /// being moved.
+    pub(crate) fn save_edit(&mut self) {
+        if self.cfg.edit_mode && !self.is_demo() && !self.lib.hold_writes {
+            self.editing.save();
+        }
+    }
+
+    /// Takes the answers of the edit thread: opens the editor, sends a written file's new state to the index, or
+    /// says what went wrong.
+    fn poll_editing(&mut self) {
+        if !self.cfg.edit_mode {
+            self.editing.close();
+        }
+        self.editing.forget_check_unless(self.lib.selected);
+        for event in self.editing.poll() {
+            match event {
+                Event::Editable { id, path } => {
+                    let detail = self.lib.detail.as_ref().filter(|d| d.id == id);
+                    if let Some(detail) = detail
+                        && self.cfg.edit_mode
+                        && !self.is_demo()
+                        && !self.editing.is_open()
+                    {
+                        self.editing.editor = Some(Editor::new(path, detail));
+                    }
+                }
+                Event::Saved { id, written } => self.lib.save_edited(id, *written),
+                Event::SavedNotReread { .. } => {
+                    let text = self.cat.tr("edit.err.written_not_reread").to_string();
+                    self.lib.notice(text, true, Instant::now());
+                }
+                Event::Failed { error, .. } => {
+                    let text = error_text(&self.cat, &error);
+                    self.lib.notice(text, true, Instant::now());
+                }
+            }
+        }
+        self.lib.editor_open = self.editing.is_open();
     }
 
     /// Asks the index for spaces, roots, counts and the current search again (after changes made behind the UI).
@@ -1102,6 +1188,7 @@ impl App {
         self.viewer.pump(ui.ctx());
         self.poll_cjk(ui.ctx());
         self.poll_actions();
+        self.poll_editing();
         self.poll_settings();
         self.flush_settings(Instant::now());
         self.poll_move();

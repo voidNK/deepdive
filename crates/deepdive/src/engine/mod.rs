@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use deepdive_core::model::{FileId, Mark, Root, RootId, Space, SpaceId};
+use deepdive_core::model::{Extracted, FileId, Mark, Root, RootId, Space, SpaceId};
 use deepdive_core::query::{Facet, FolderScope, MapCluster, MapRequest, Page, Query, SearchPage};
 use deepdive_core::store::{FileDetail, FolderAdded, IndexStats, Store, SubFolder};
 
@@ -79,6 +79,14 @@ pub enum Request {
     SetMark {
         id: FileId,
         mark: Mark,
+    },
+    /// Stores what was read back from a file whose IPTC the user edited (`Store::save_edited`): new size, mtime
+    /// and metadata; thumbnail and mark stay.
+    SaveEdited {
+        id: FileId,
+        size: u64,
+        mtime: i64,
+        extracted: Box<Extracted>,
     },
     /// `epoch` comes back in the answer, so that the answer of an earlier store can be told from the current one.
     ResetInterrupted {
@@ -527,6 +535,15 @@ fn admin(store: &dyn Store, request: Request, out: &Out) {
         Request::SetMark { id, mark } => {
             done(out, "mark.set", store.set_mark(id, mark).map(|()| String::new()));
         }
+        Request::SaveEdited {
+            id,
+            size,
+            mtime,
+            extracted,
+        } => {
+            let result = store.save_edited(id, size, mtime, &extracted);
+            done(out, "edit.saved", result.map(|()| String::new()));
+        }
         Request::RequeueThumbsNone => {
             done(
                 out,
@@ -874,6 +891,38 @@ mod tests {
             _ => None,
         });
         assert_eq!(hit_mark, mark);
+    }
+
+    #[test]
+    fn save_edited_reaches_the_store() {
+        let (store, _, _dirs) = store_with(&[("A", 1)]);
+        let (engine, _) = engine(store.clone());
+        engine.send(search(1, 0));
+        let id = wait(&engine, |r| match r {
+            Reply::Search { r#gen: 1, result, .. } => Some(result.unwrap().hits[0].id),
+            _ => None,
+        });
+        let mut extracted = Extracted::default();
+        extracted.meta.city = Some("Rom".into());
+        extracted.keywords = vec!["Brunnen".into()];
+        engine.send(Request::SaveEdited {
+            id,
+            size: 4242,
+            mtime: 777,
+            extracted: Box::new(extracted),
+        });
+        let result = wait(&engine, |r| match r {
+            Reply::Done {
+                what: "edit.saved",
+                result,
+            } => Some(result),
+            _ => None,
+        });
+        assert_eq!(result, Ok(String::new()));
+        let detail = store.file_detail(id).unwrap();
+        assert_eq!((detail.size, detail.mtime), (4242, 777));
+        assert_eq!(detail.meta.city.as_deref(), Some("Rom"));
+        assert_eq!(detail.keywords, ["Brunnen"]);
     }
 
     #[test]

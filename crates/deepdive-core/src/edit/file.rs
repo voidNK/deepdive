@@ -100,8 +100,8 @@ pub fn write_edit_with(
 
     let meta = fs::metadata(path).map_err(io_err)?;
     let (size, mtime) = stat(&meta);
-    let extracted = extract_file(path, FileKind::Image, tools)
-        .map_err(|e| EditError::Io(format!("written, but not readable again: {e:#}")))?;
+    let extracted =
+        extract_file(path, FileKind::Image, tools).map_err(|e| EditError::WrittenNotReread(format!("{e:#}")))?;
     Ok(Written { size, mtime, extracted })
 }
 

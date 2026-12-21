@@ -9,6 +9,7 @@ use eframe::egui::{self, Button, Frame, Label, Margin, RichText, Sense, Ui, vec2
 
 use crate::actions::{can_open, full_path, reveal_key};
 use crate::app::App;
+use crate::editing::Availability;
 use crate::form::{Similar, similar};
 use crate::gallery::{Gallery, Thumb};
 
@@ -26,6 +27,8 @@ pub enum Intent {
     Reveal,
     CopyPath,
     Similar(Similar),
+    /// Open the IPTC editor (edit mode).
+    Edit,
 }
 
 // ---- formatting (pure) --------------------------------------------------------------------------------------------
@@ -420,6 +423,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     let mut intent = None;
     let demo = app.is_demo();
+    let edit = app.lib.detail.as_ref().and_then(|d| app.edit_availability(d.id));
     {
         let App {
             lib,
@@ -462,6 +466,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         d,
                         path.as_deref().unwrap_or_default(),
                         (enabled, hint),
+                        edit,
                         space,
                         (raw_filter, raw_cache),
                         *raw_open,
@@ -518,6 +523,7 @@ fn body(
     d: &FileDetail,
     path: &str,
     (can_open, hint): (bool, &str),
+    edit: Option<Availability>,
     space: Option<deepdive_core::model::SpaceId>,
     (raw_filter, raw_cache): (&mut String, &mut RawCache),
     open_raw: bool,
@@ -545,7 +551,7 @@ fn body(
         ],
     );
     ui.add_space(6.0);
-    actions(ui, cat, d, (can_open, hint), space, intent);
+    actions(ui, cat, d, (can_open, hint), edit, space, intent);
     for group in groups(d, cat) {
         ui.add_space(8.0);
         ui.strong(cat.tr(group.title));
@@ -629,6 +635,7 @@ fn actions(
     cat: &Catalog,
     d: &FileDetail,
     (can_open, hint): (bool, &str),
+    edit: Option<Availability>,
     space: Option<deepdive_core::model::SpaceId>,
     intent: &mut Option<Intent>,
 ) {
@@ -672,9 +679,40 @@ fn actions(
             );
             paint_down_arrow(ui.painter(), center, ui.style().interact(&response).fg_stroke.color);
         });
+        if let Some(edit) = edit
+            && edit_button(ui, cat, edit)
+        {
+            *intent = Some(Intent::Edit);
+        }
     });
     if !can_open {
         ui.colored_label(ui.visuals().warn_fg_color, cat.tr(hint));
+    }
+    // the reason why "Edit" is disabled, unless it is the one just shown
+    if let Some(Availability::Disabled(key)) = edit
+        && (can_open || key != hint)
+    {
+        ui.colored_label(ui.visuals().warn_fg_color, cat.tr(key));
+    }
+}
+
+/// The "Edit" button of edit mode: disabled with the reason as tooltip, with a spinner while the file is checked.
+/// Returns whether it was clicked.
+pub(super) fn edit_button(ui: &mut Ui, cat: &Catalog, edit: Availability) -> bool {
+    let label = cat.tr("edit.button");
+    match edit {
+        Availability::Ready => ui.button(label).clicked(),
+        Availability::Checking => {
+            ui.add_enabled(false, Button::new(label))
+                .on_disabled_hover_text(cat.tr("edit.checking"));
+            ui.spinner();
+            false
+        }
+        Availability::Disabled(key) => {
+            ui.add_enabled(false, Button::new(label))
+                .on_disabled_hover_text(cat.tr(key));
+            false
+        }
     }
 }
 

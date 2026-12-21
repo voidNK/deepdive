@@ -222,6 +222,13 @@ fn general(app: &mut App, ui: &mut egui::Ui) {
         changed |= ui.checkbox(&mut app.cfg.check_updates, "").labelled_by(label).changed();
         ui.end_row();
 
+        let label = ui.label(cat.tr("settings.edit_mode")).id;
+        ui.vertical(|ui| {
+            changed |= ui.checkbox(&mut app.cfg.edit_mode, "").labelled_by(label).changed();
+            ui.add(egui::Label::new(egui::RichText::new(cat.tr("settings.edit_mode_hint")).weak()).wrap());
+        });
+        ui.end_row();
+
         let label = ui.label(cat.tr("settings.space_stars")).id;
         egui::ComboBox::from_id_salt("settings-space-stars")
             .selected_text(app.cfg.space_stars.to_string())

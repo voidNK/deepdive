@@ -3597,3 +3597,275 @@ fn form_remembers_the_tab() {
     h.run();
     assert!(h.query_all_by_role_and_label(Role::TextInput, "ISO").next().is_some());
 }
+
+// ---- IPTC edit mode -----------------------------------------------------------------------------------------
+
+mod edit {
+    use super::*;
+    use deepdive::editing::{RecordingWriter, WriterCall};
+    use deepdive_core::edit::{Edit, EditError, TextField};
+    use eframe::egui::Key;
+
+    /// The sample folder seeded; edit mode as given; a recording writer unless `real` (then the files in the temp
+    /// folder are written).
+    fn setup(base: &Path, edit_mode: bool, real: bool) -> (Harness<'static, App>, PathBuf, Arc<RecordingWriter>) {
+        let dir = sample_dir(base);
+        let cfg = Config {
+            language: Some("en".into()),
+            scan_on_start: false,
+            edit_mode,
+            ..Config::default()
+        };
+        let app = App::for_test(Dirs::in_dir(base), cfg);
+        let mut h = Harness::builder()
+            .with_size([1440.0, 900.0])
+            .with_context_setup(egui_extras::install_image_loaders)
+            .build_ui_state(|ui, app: &mut App| app.update_ui(ui), app);
+        h.state_mut().set_folder_picker(Arc::new(FixedPicker::folder(&dir)));
+        let writer = Arc::new(RecordingWriter::default());
+        if !real {
+            h.state_mut().set_edit_writer(writer.clone());
+        }
+        ready(&mut h);
+        seed(&mut h, &dir);
+        (h, dir, writer)
+    }
+
+    fn edit_button<'h>(h: &'h Harness<'static, App>) -> Option<egui_kittest::Node<'h>> {
+        h.query_by_role_and_label(Role::Button, "Edit")
+    }
+
+    /// Clicks "Edit" in the details and waits for the editor.
+    fn open_editor(h: &mut Harness<'static, App>) {
+        edit_button(h).expect("the edit button").click();
+        step_until(h, "the editor", |h| h.state().editing.is_open());
+        h.run();
+    }
+
+    fn title_edit(v: &str) -> Edit {
+        Edit {
+            texts: vec![(TextField::Title, Some(v.into()))],
+            ..Edit::default()
+        }
+    }
+
+    #[test]
+    fn edit_mode_setting_is_off_by_default_and_saves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut h = harness(tmp.path());
+        ready(&mut h);
+        h.get_by_label("Settings").click();
+        h.run();
+        h.set_size(eframe::egui::vec2(1440.0, 2000.0));
+        h.run();
+        let toggle = h.get_by_label("Edit mode (write IPTC into files)");
+        assert_eq!(
+            toggle.accesskit_node().toggled(),
+            Some(Toggled::False),
+            "off by default"
+        );
+        assert!(
+            h.query_by_label("deepdive then writes changed IPTC fields into your image files (JPEG only).")
+                .is_some(),
+            "the hint says what it does"
+        );
+        h.get_by_label("Edit mode (write IPTC into files)").click();
+        h.run();
+        saved_config(&mut h, tmp.path(), |c| c.edit_mode);
+    }
+
+    #[test]
+    fn the_edit_button_is_only_there_in_edit_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = setup(tmp.path(), false, false);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        assert!(edit_button(&h).is_none(), "no edit button without edit mode");
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = setup(tmp.path(), true, false);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        assert!(!edit_button(&h).unwrap().accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn save_writes_only_the_changed_fields_and_closes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, dir, writer) = setup(tmp.path(), true, false);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        open_editor(&mut h);
+        assert_eq!(
+            writer.calls(),
+            [WriterCall::Check(dir.join("bild1.jpg"))],
+            "checked first"
+        );
+        let save = |h: &Harness<'static, App>| {
+            h.get_by_role_and_label(Role::Button, "Save")
+                .accesskit_node()
+                .is_disabled()
+        };
+        assert!(save(&h), "nothing changed yet");
+        type_into(&mut h, "Title", "Brunnen");
+        assert!(!save(&h));
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        step_until(&mut h, "the write", |_| !writer.writes().is_empty());
+        assert_eq!(writer.writes(), [(dir.join("bild1.jpg"), title_edit("Brunnen"))]);
+        step_until(&mut h, "the notice", |h| {
+            h.state().lib.status.as_ref().is_some_and(|s| s.text == "Saved.")
+        });
+        assert!(!h.state().editing.is_open(), "the window closed");
+    }
+
+    #[test]
+    fn invalid_urgency_blocks_saving() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = setup(tmp.path(), true, false);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        open_editor(&mut h);
+        h.get_by_label("Creator & rights").click();
+        h.run();
+        type_into(&mut h, "Urgency", "9");
+        assert!(
+            h.get_by_role_and_label(Role::Button, "Save")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(
+            h.query_by_label("Creator & rights (1)").is_some(),
+            "the tab counts the change"
+        );
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_window_and_the_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, writer) = setup(tmp.path(), true, false);
+        writer.fail_writes(Some(EditError::Changed));
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        open_editor(&mut h);
+        type_into(&mut h, "Title", "Brunnen");
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        let message = "The file was changed meanwhile. Nothing was saved; please try again.";
+        step_until(&mut h, "the error", |h| h.query_by_label(message).is_some());
+        let editing = &h.state().editing;
+        assert!(editing.is_open(), "the window stays");
+        assert_eq!(editing.editor.as_ref().unwrap().text(TextField::Title), "Brunnen");
+        assert!(
+            !h.get_by_role_and_label(Role::Button, "Save")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    fn a_failed_check_disables_the_button_and_says_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, writer) = setup(tmp.path(), true, false);
+        writer.fail_checks(Some(EditError::ReadOnly));
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        edit_button(&h).unwrap().click();
+        step_until(&mut h, "the reason", |h| {
+            h.query_by_label("The file or its folder is read-only").is_some()
+        });
+        assert!(edit_button(&h).unwrap().accesskit_node().is_disabled());
+        assert!(!h.state().editing.is_open());
+    }
+
+    #[test]
+    fn offline_folder_disables_the_button() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, writer) = setup(tmp.path(), true, false);
+        let store = h.state().store().unwrap().clone();
+        let root = store.roots().unwrap()[0].id;
+        store.set_root_status(root, RootStatus::Offline, None).unwrap();
+        h.state_mut().refresh_library();
+        step_until(&mut h, "the offline root", |h| {
+            h.state()
+                .lib
+                .root(root)
+                .is_some_and(|r| r.status == RootStatus::Offline)
+        });
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        assert!(edit_button(&h).unwrap().accesskit_node().is_disabled());
+        assert!(writer.calls().is_empty(), "nothing is checked");
+    }
+
+    #[test]
+    fn key_e_in_the_lightbox_opens_the_editor_above_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = setup(tmp.path(), true, false);
+        let id = h.state().lib.results.hits[1].id;
+        h.state_mut().lib.open_lightbox(id);
+        step_until(&mut h, "the details", |h| {
+            h.state().lib.detail.as_ref().is_some_and(|d| d.id == id)
+        });
+        h.run();
+        h.key_press(Key::E);
+        step_until(&mut h, "the editor", |h| h.state().editing.is_open());
+        h.run();
+        assert_eq!(h.state().editing.editor.as_ref().unwrap().id, id);
+        // the lightbox keys rest while the editor is open
+        h.key_press(Key::Num3);
+        h.run();
+        assert_eq!(h.state().lib.results.hits[1].mark, Default::default());
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(!h.state().editing.is_open(), "Esc closes the editor");
+        assert_eq!(h.state().lib.lightbox, Some(id), "the lightbox stays");
+    }
+
+    #[test]
+    fn key_e_does_nothing_without_edit_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, writer) = setup(tmp.path(), false, false);
+        let id = h.state().lib.results.hits[1].id;
+        h.state_mut().lib.open_lightbox(id);
+        step_until(&mut h, "the details", |h| {
+            h.state().lib.detail.as_ref().is_some_and(|d| d.id == id)
+        });
+        h.key_press(Key::E);
+        wait_ms(&mut h, 200);
+        assert!(!h.state().editing.is_open());
+        assert!(writer.calls().is_empty());
+    }
+
+    /// The real writer on a JPEG in the temp folder: the file, the index and the details show the new title.
+    #[test]
+    fn saving_writes_the_file_and_updates_the_index_and_the_details() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, dir, _) = setup(tmp.path(), true, true);
+        let before = std::fs::read(dir.join("bild0.jpg")).unwrap();
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        open_editor(&mut h);
+        type_into(&mut h, "Title", "Brunnen");
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        step_until(&mut h, "the new title in the details", |h| {
+            h.state()
+                .lib
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.meta.title.as_deref() == Some("Brunnen"))
+        });
+        h.run();
+        assert!(h.query_by_label("Brunnen").is_some(), "the details show it");
+        let id = h.state().lib.selected.unwrap();
+        let stored = h.state().store().unwrap().file_detail(id).unwrap();
+        assert_eq!(stored.meta.title.as_deref(), Some("Brunnen"));
+        assert_eq!(stored.size, std::fs::metadata(dir.join("bild1.jpg")).unwrap().len());
+        let tools = deepdive_core::extract::Tools {
+            ffprobe: None,
+            ffmpeg: None,
+            timeout: Duration::from_secs(5),
+        };
+        let read = deepdive_core::extract::extract_file(&dir.join("bild1.jpg"), FileKind::Image, &tools).unwrap();
+        assert_eq!(read.meta.title.as_deref(), Some("Brunnen"));
+        assert_eq!(
+            std::fs::read(dir.join("bild0.jpg")).unwrap(),
+            before,
+            "other files untouched"
+        );
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 3, "no temporary file left: {names:?}");
+    }
+}

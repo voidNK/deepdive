@@ -14,6 +14,7 @@ use eframe::egui::{
 use super::marks;
 use super::results::{placeholder, short_date};
 use crate::app::App;
+use crate::editing::Availability;
 use crate::gallery::Thumb;
 use crate::library::Library;
 use crate::results::group_thousands;
@@ -60,7 +61,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     };
     drop_widget_focus(ctx);
     let mut view: ViewState = ctx.data_mut(|d| *d.get_temp_mut_or_default(state_id()));
-    let index = match keys(ctx, &mut app.lib, index, &mut view, app.cfg.space_stars) {
+    // the IPTC editor over the lightbox has the keys
+    let keys_now = if app.editing.is_open() {
+        Some(index)
+    } else {
+        keys(ctx, &mut app.lib, index, &mut view, app.cfg.space_stars)
+    };
+    let index = match keys_now {
         Some(index) => index,
         None => {
             app.lib.close_lightbox();
@@ -69,6 +76,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
     };
     let hit = app.lib.results.hits[index].clone();
+    let edit = app.edit_availability(hit.id);
+    // `E` opens the editor (edit mode, not while a text field has the keyboard)
+    let mut start_edit = edit == Some(Availability::Ready)
+        && !app.editing.is_open()
+        && !ctx.text_edit_focused()
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::E));
     let (shown_picture, full, hint) = picture(app, &hit);
     let cat = app.cat;
     let screen = ctx.content_rect();
@@ -95,8 +108,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             if close_button(ui, close, cat.tr("lightbox.close")).clicked() {
                 app.lib.close_lightbox();
             }
-            footer_line(ui, &cat, footer, &app.lib, index, hint);
+            start_edit |= footer_line(ui, &cat, footer, &app.lib, index, hint, edit);
         });
+    if start_edit {
+        app.start_edit();
+    }
     if app.lib.lightbox.is_some() {
         drop_widget_focus(ctx);
         ctx.data_mut(|d| d.insert_temp(state_id(), view));
@@ -341,8 +357,17 @@ fn close_button(ui: &mut Ui, rect: Rect, label: &str) -> Response {
 
 /// Name, position ("12 / 5,000"), date taken and the marks (stars, colour dot) when set; on the right the hint when
 /// the original cannot be shown and the library's message (e.g. why the play button could not open a video: the left
-/// column is behind the backdrop).
-fn footer_line(ui: &mut Ui, cat: &Catalog, rect: Rect, lib: &Library, index: usize, hint: Option<&str>) {
+/// column is behind the backdrop). In edit mode the "Edit" button sits at the right end; returns whether it was clicked.
+fn footer_line(
+    ui: &mut Ui,
+    cat: &Catalog,
+    rect: Rect,
+    lib: &Library,
+    index: usize,
+    hint: Option<&str>,
+    edit: Option<Availability>,
+) -> bool {
+    let mut clicked = false;
     let hit = &lib.results.hits[index];
     let sep = cat.tr("num.thousands_sep");
     let position = cat.trf(
@@ -381,6 +406,10 @@ fn footer_line(ui: &mut Ui, cat: &Catalog, rect: Rect, lib: &Library, index: usi
             .max_rect(inner)
             .layout(Layout::right_to_left(Align::Center)),
         |ui| {
+            if let Some(edit) = edit {
+                clicked = super::details::edit_button(ui, cat, edit);
+                ui.add_space(16.0);
+            }
             if let Some(key) = hint {
                 label(ui, RichText::new(cat.tr(key)).color(WEAK));
                 ui.add_space(16.0);
@@ -391,6 +420,7 @@ fn footer_line(ui: &mut Ui, cat: &Catalog, rect: Rect, lib: &Library, index: usi
             }
         },
     );
+    clicked
 }
 
 /// Zoom and pan of the shown image; lives in egui memory under the id `"lightbox"`.

@@ -294,6 +294,9 @@ pub enum EditError {
     ExtendedXmp,
     Invalid(String),
     Io(String),
+    /// The file was replaced, but extraction could not read it again: the file IS changed, the index is not (the
+    /// next index run updates it).
+    WrittenNotReread(String),
 }
 
 impl EditError {
@@ -309,6 +312,7 @@ impl EditError {
             EditError::ExtendedXmp => "edit.err.extended_xmp",
             EditError::Invalid(_) => "edit.err.invalid",
             EditError::Io(_) => "edit.err.io",
+            EditError::WrittenNotReread(_) => "edit.err.written_not_reread",
         }
     }
 }
@@ -325,6 +329,7 @@ impl std::fmt::Display for EditError {
             EditError::ExtendedXmp => write!(f, "extended XMP is not supported"),
             EditError::Invalid(s) => write!(f, "invalid value: {s}"),
             EditError::Io(s) => write!(f, "I/O error: {s}"),
+            EditError::WrittenNotReread(s) => write!(f, "written, but not readable again: {s}"),
         }
     }
 }
@@ -572,6 +577,10 @@ mod tests {
         assert_eq!(EditError::NotJpeg.key(), "edit.err.not_jpeg");
         assert_eq!(EditError::Invalid("x".into()).key(), "edit.err.invalid");
         assert_eq!(EditError::Io("x".into()).to_string(), "I/O error: x");
+        assert_eq!(
+            EditError::WrittenNotReread("x".into()).key(),
+            "edit.err.written_not_reread"
+        );
     }
 
     fn current() -> Extracted {
