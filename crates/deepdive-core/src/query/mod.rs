@@ -98,6 +98,8 @@ pub struct Query {
     /// Narrows to one folder (and its subfolders); combined with `space` by intersection.
     pub folder: Option<FolderScope>,
     pub kinds: Vec<FileKind>,
+    /// Hide RAW files (photo and video RAW formats, by extension).
+    pub hide_raw: bool,
     /// Inclusive, local calendar days.
     pub taken_from: Option<NaiveDate>,
     pub taken_to: Option<NaiveDate>,
@@ -144,6 +146,7 @@ impl Default for Query {
             space: None,
             folder: None,
             kinds: Vec::new(),
+            hide_raw: false,
             taken_from: None,
             taken_to: None,
             make: None,

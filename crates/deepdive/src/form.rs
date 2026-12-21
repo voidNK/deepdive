@@ -431,6 +431,7 @@ impl SearchForm {
             text: opt(&self.text),
             space: self.space,
             folder: self.folder.as_ref().map(|(_, scope)| scope.clone()),
+            hide_raw: false, // wired to the form in a later task
             kinds,
             taken_from: self.taken_from,
             taken_to: self.taken_to,

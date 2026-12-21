@@ -15,7 +15,7 @@ use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, bail};
 
-use crate::model::{Extracted, FileKind, RawTag, TagNs};
+use crate::model::{Extracted, FileKind, RawTag, TagNs, is_raw_video_ext};
 pub use ffprobe::Tools;
 use iptc::Iim;
 use jpeg::JpegSegments;
@@ -233,7 +233,8 @@ pub fn extract_file(path: &Path, kind: FileKind, tools: &Tools) -> Result<Extrac
     }
     ex.tags.extend(xmp_tags);
 
-    if kind == FileKind::Video && tools.ffprobe.is_some() {
+    // video RAW (braw, r3d, ...): ffprobe cannot read it, the file keeps its file data only
+    if kind == FileKind::Video && !is_raw_video_ext(&ext) && tools.ffprobe.is_some() {
         let res = ffprobe::run_ffprobe(tools, path).and_then(|json| ffprobe::parse_ffprobe_json(&json, &mut ex));
         if let Err(e) = res {
             // a timeout is I/O-class (stalled share): surface it so the file is retried, not stored as "done"
@@ -689,6 +690,21 @@ mod tests {
         };
         let ex = extract_file(&p, FileKind::Video, &t).unwrap();
         assert!(has_file_tag(&ex, "ffprobe_error"));
+    }
+
+    #[test]
+    fn extract_video_raw_does_not_call_ffprobe() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Tools {
+            ffprobe: Some(PathBuf::from("definitely/not/ffprobe")),
+            ffmpeg: None,
+            timeout: Duration::from_secs(1),
+        };
+        // a failing ffprobe would leave an `ffprobe_error` tag (see the test above)
+        let p = write(&d, "a.braw", b"any bytes");
+        let ex = extract_file(&p, FileKind::Video, &t).unwrap();
+        assert!(!has_file_tag(&ex, "ffprobe_error"));
+        assert!(has_file_tag(&ex, "size"));
     }
 
     #[cfg(any(windows, unix))]

@@ -14,7 +14,7 @@ use crate::extract::ffprobe::{Tools, hidden_command};
 use crate::extract::reader::read_exact_at;
 use crate::extract::tool::{ToolTimeout, run_tool};
 use crate::extract::{IO_ERROR_PREFIX, is_io_class};
-use crate::model::{FileKind, Thumb, ThumbSource};
+use crate::model::{FileKind, Thumb, ThumbSource, is_raw_video_ext};
 use crate::store::PendingThumb;
 
 /// Longest edge of a stored thumbnail in pixels.
@@ -63,6 +63,10 @@ fn made(r: anyhow::Result<Thumb>) -> Option<ThumbOutcome> {
 pub fn make_thumb(t: &PendingThumb, tools: &Tools) -> Result<ThumbOutcome, String> {
     let ext = t.ext.to_ascii_lowercase();
     let ext = ext.as_str();
+    // video RAW: ffmpeg cannot read it, so no attempt is made (the file gets the usual placeholder)
+    if t.kind == FileKind::Video && is_raw_video_ext(ext) {
+        return Ok(ThumbOutcome::NoSource);
+    }
     let is_image = t.kind == FileKind::Image;
     let embedded = t.embedded.as_deref().filter(|_| is_image);
 
@@ -215,6 +219,21 @@ mod tests {
 
     fn write(d: &tempfile::TempDir, name: &str, bytes: &[u8]) {
         std::fs::write(d.path().join(name), bytes).unwrap();
+    }
+
+    #[test]
+    fn video_raw_gets_no_source_without_starting_ffmpeg() {
+        let d = tempfile::tempdir().unwrap();
+        write(&d, "a.braw", b"any bytes");
+        // an ffmpeg that cannot be started would be an error or ignored; the outcome must be a plain NoSource
+        let tools = Tools {
+            ffprobe: None,
+            ffmpeg: Some(PathBuf::from("definitely/not/ffmpeg")),
+            timeout: Duration::from_secs(10),
+        };
+        no_source(make_thumb(&pending(d.path(), "a.braw", FileKind::Video), &tools));
+        // even when the file is missing: nothing is read
+        no_source(make_thumb(&pending(d.path(), "gone.r3d", FileKind::Video), &tools));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::model::{RAW_IMAGE_EXTS, RAW_VIDEO_EXTS};
 use anyhow::{Result, bail};
 
 use super::{GpsFilter, MAP_CLUSTER_LIMIT, MapRequest, Match, NumRange, Query, TagCond, TagOp};
@@ -360,6 +361,14 @@ fn compile_conds(q: &Query, b: &mut Builder) {
     if !q.kinds.is_empty() {
         let phs: Vec<String> = q.kinds.iter().map(|k| b.text(k.as_str())).collect();
         b.conds.push(format!("f.kind IN ({})", phs.join(", ")));
+    }
+    if q.hide_raw {
+        let phs: Vec<String> = RAW_IMAGE_EXTS
+            .iter()
+            .chain(RAW_VIDEO_EXTS.iter())
+            .map(|e| b.text(e))
+            .collect();
+        b.conds.push(format!("f.ext NOT IN ({})", phs.join(", ")));
     }
     if let Some(from) = q.taken_from {
         let ph = b.text(&format!("{}T00:00:00", from.format("%Y-%m-%d")));

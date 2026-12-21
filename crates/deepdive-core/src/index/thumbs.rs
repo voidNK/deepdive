@@ -480,6 +480,53 @@ mod tests {
     }
 
     #[test]
+    fn video_raw_becomes_placeholder_without_error_or_ffmpeg() {
+        let (t, store) = fixture(0);
+        std::fs::write(t.path().join("clip.braw"), b"not a video").unwrap();
+        let (tx, _rx) = unbounded();
+        let s: Arc<dyn Store> = store.clone();
+        let broken = Tools {
+            ffprobe: Some("definitely/not/ffprobe".into()),
+            ffmpeg: Some("definitely/not/ffmpeg".into()),
+            timeout: Duration::from_secs(5),
+        };
+        run_index(
+            s,
+            IndexJob {
+                roots: vec![],
+                holder: "test-machine:1".into(),
+                allow_delete_up_to: None,
+            },
+            &Config::default(),
+            &broken,
+            tx,
+            no_cancel(),
+        )
+        .unwrap();
+        let id = pending(&store)[0];
+        let (tx, _rx) = unbounded();
+        let s: Arc<dyn Store> = store.clone();
+        let stats = run_thumbs(
+            s,
+            ThumbJob { roots: vec![] },
+            &Config::default(),
+            &broken,
+            tx,
+            no_cancel(),
+        )
+        .unwrap();
+        assert_eq!((stats.made, stats.none, stats.retry_later), (0, 1, 0));
+        assert!(pending(&store).is_empty());
+        assert!(store.thumbnail(id).unwrap().is_none());
+        let hits = store
+            .search(&Query::default(), Page { offset: 0, limit: 10 })
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(store.stats().unwrap().with_errors, 0);
+    }
+
+    #[test]
     fn cancel_stops_early_and_is_resumable() {
         let (_t, store) = fixture(150);
         let cancel = no_cancel();

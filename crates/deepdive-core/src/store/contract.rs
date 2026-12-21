@@ -89,6 +89,7 @@ macro_rules! contract_test_list {
                 upsert_marks_changed_files_pending_only,
                 marks_are_saved_and_survive_reindex,
                 search_filters_by_mark,
+                search_hides_raw_files,
                 save_extracted_roundtrip,
                 save_error_sets_state_and_message,
                 nul_text_in_one_file_does_not_block_the_batch,
@@ -549,6 +550,46 @@ pub(crate) mod store_cases {
                 id
             ),
             1
+        );
+    }
+
+    pub(crate) fn search_hides_raw_files(h: &dyn Harness) {
+        use crate::query::{Page, Query};
+        let s = h.store();
+        let (r, _d) = root(h);
+        let file = |rel: &str, ext: &str, kind: FileKind| ScannedFile {
+            ext: ext.into(),
+            kind,
+            ..sf(rel, 1)
+        };
+        s.upsert_scanned(
+            r,
+            &[
+                file("a.jpg", "jpg", FileKind::Image),
+                file("a.nef", "nef", FileKind::Image),
+                file("c.braw", "braw", FileKind::Video),
+                file("d.mp4", "mp4", FileKind::Video),
+            ],
+        )
+        .unwrap();
+        let names = |q: Query| -> Vec<String> {
+            let mut v: Vec<_> = s
+                .search(&q, Page { offset: 0, limit: 10 })
+                .unwrap()
+                .hits
+                .into_iter()
+                .map(|h| h.name)
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(Query::default()), vec!["a.jpg", "a.nef", "c.braw", "d.mp4"]);
+        assert_eq!(
+            names(Query {
+                hide_raw: true,
+                ..Default::default()
+            }),
+            vec!["a.jpg", "d.mp4"]
         );
     }
 

@@ -2,11 +2,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::RAW_VIDEO_EXTS;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub image_exts: Vec<String>,
     pub video_exts: Vec<String>,
+    /// Version of the default extension lists this file was last upgraded to ([`EXT_DEFAULTS_VERSION`]).
+    /// Missing = 0 (not the struct default), so old files get upgraded.
+    #[serde(default = "zero_version")]
+    pub ext_defaults_version: u32,
     pub exclude_dirs: Vec<String>,
     pub meta_workers: usize,
     pub thumb_workers: usize,
@@ -191,6 +197,13 @@ impl Default for AnthropicConfig {
     }
 }
 
+/// Current version of the default extension lists (1: video RAW formats added).
+pub const EXT_DEFAULTS_VERSION: u32 = 1;
+
+fn zero_version() -> u32 {
+    0
+}
+
 fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
@@ -202,7 +215,10 @@ impl Default for Config {
                 "jpg", "jpeg", "heic", "heif", "avif", "png", "tif", "tiff", "webp", "gif", "dng", "cr2", "cr3", "nef",
                 "arw", "sr2", "srf", "orf", "rw2", "raf", "srw", "pef",
             ]),
-            video_exts: strings(&["mp4", "mov", "m4v", "mkv", "avi", "mts", "m2ts", "3gp", "webm", "wmv"]),
+            video_exts: strings(&[
+                "mp4", "mov", "m4v", "mkv", "avi", "mts", "m2ts", "3gp", "webm", "wmv", "braw", "r3d", "crm", "ari",
+            ]),
+            ext_defaults_version: EXT_DEFAULTS_VERSION,
             exclude_dirs: strings(&[
                 "@eaDir",
                 "#recycle",
@@ -244,10 +260,24 @@ impl Config {
         let mut cfg: Config = serde_json::from_str(&text)?;
         cfg.tile_cache_mb = cfg.tile_cache_mb.clamp(*TILE_CACHE_MB.start(), *TILE_CACHE_MB.end());
         cfg.space_stars = cfg.space_stars.clamp(1, 5);
+        cfg.upgrade_ext_defaults();
         if !valid_tile_url(&cfg.tile_url) {
             cfg.tile_url = DEFAULT_TILE_URL.into();
         }
         Ok(cfg)
+    }
+
+    /// One-time upgrade of old files: adds the default extensions introduced since `ext_defaults_version` (the video
+    /// RAW formats for version 0). Extensions the user removes afterwards stay removed.
+    fn upgrade_ext_defaults(&mut self) {
+        if self.ext_defaults_version < 1 {
+            for e in RAW_VIDEO_EXTS {
+                if !self.video_exts.iter().any(|v| v.eq_ignore_ascii_case(e)) {
+                    self.video_exts.push(e.to_string());
+                }
+            }
+        }
+        self.ext_defaults_version = self.ext_defaults_version.max(EXT_DEFAULTS_VERSION);
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
@@ -286,6 +316,32 @@ mod tests {
         assert!(c.image_exts.contains(&"cr3".to_string()));
         c.save(&p).unwrap();
         assert_eq!(Config::load(&p).unwrap(), c);
+    }
+
+    #[test]
+    fn video_raw_exts_are_added_once_to_old_configs() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"video_exts": ["mp4"]}"#).unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(c.video_exts, ["mp4", "braw", "r3d", "crm", "ari"]);
+        assert_eq!(c.ext_defaults_version, 1);
+        // already upgraded: the user's list is kept
+        std::fs::write(&p, r#"{"ext_defaults_version": 1, "video_exts": ["mp4"]}"#).unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(c.video_exts, ["mp4"]);
+        assert_eq!(c.ext_defaults_version, 1);
+        // no duplicates when some are already there
+        std::fs::write(&p, r#"{"video_exts": ["mp4", "BRAW"]}"#).unwrap();
+        assert_eq!(
+            Config::load(&p).unwrap().video_exts,
+            ["mp4", "BRAW", "r3d", "crm", "ari"]
+        );
+        let def = Config::default();
+        assert_eq!(def.ext_defaults_version, 1);
+        for e in RAW_VIDEO_EXTS {
+            assert!(def.video_exts.iter().any(|v| v == e));
+        }
     }
 
     #[test]

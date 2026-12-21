@@ -266,6 +266,26 @@ pub struct Extracted {
     pub thumb: Option<Vec<u8>>,
 }
 
+/// Still-image RAW formats (lowercase extensions).
+pub const RAW_IMAGE_EXTS: [&str; 12] = [
+    "dng", "cr2", "cr3", "nef", "arw", "sr2", "srf", "orf", "rw2", "raf", "srw", "pef",
+];
+/// Video RAW formats: neither ffprobe nor ffmpeg can read them, so they are indexed by file data only.
+pub const RAW_VIDEO_EXTS: [&str; 4] = ["braw", "r3d", "crm", "ari"];
+
+/// True for RAW photo and video extensions (case-insensitive, without leading dot).
+pub fn is_raw_ext(ext: &str) -> bool {
+    RAW_IMAGE_EXTS
+        .iter()
+        .chain(RAW_VIDEO_EXTS.iter())
+        .any(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// True for video RAW extensions (case-insensitive).
+pub fn is_raw_video_ext(ext: &str) -> bool {
+    RAW_VIDEO_EXTS.iter().any(|e| e.eq_ignore_ascii_case(ext))
+}
+
 /// File kind by extension (case-insensitive, without leading dot).
 pub fn kind_for_ext(ext: &str, cfg: &Config) -> Option<FileKind> {
     let ext = ext.to_lowercase();
@@ -290,6 +310,17 @@ mod tests {
         assert_eq!(kind_for_ext("JPG", &c), Some(FileKind::Image));
         assert_eq!(kind_for_ext("mov", &c), Some(FileKind::Video));
         assert_eq!(kind_for_ext("pdf", &c), None);
+    }
+
+    #[test]
+    fn raw_ext_detection() {
+        for e in ["NEF", "dng", "braw", "R3D"] {
+            assert!(is_raw_ext(e), "{e}");
+        }
+        for e in ["jpg", "mov", "tif", ""] {
+            assert!(!is_raw_ext(e), "{e}");
+        }
+        assert!(is_raw_video_ext("BRAW") && !is_raw_video_ext("nef"));
     }
 
     #[test]
