@@ -166,6 +166,13 @@ pub(super) fn mark(ui: &Ui, cat: &Catalog, response: egui::Response, error: Opti
 
 /// A labelled one-line field (a text or a comma-separated list), or a read-only value in grey.
 fn row(ui: &mut Ui, cat: &Catalog, editor: &mut Editor, item: Item) {
+    if let Item::Text(f) = item
+        && editor.is_cut(f)
+    {
+        ui.add_enabled(false, Label::new(cat.tr(text_label(f))));
+        too_long(ui, cat, editor.text(f));
+        return;
+    }
     let changed = editor.item_changed(item);
     let (key, value) = match item {
         Item::Text(f) => (text_label(f), editor.text_mut(f)),
@@ -193,6 +200,11 @@ fn row(ui: &mut Ui, cat: &Catalog, editor: &mut Editor, item: Item) {
 /// A long text: the label above a field of several lines over the full width.
 fn lines(ui: &mut Ui, cat: &Catalog, editor: &mut Editor, item: Item) {
     let Item::Lines(f) = item else { return };
+    if editor.is_cut(f) {
+        ui.add_enabled(false, Label::new(cat.tr(text_label(f))));
+        too_long(ui, cat, editor.text(f));
+        return;
+    }
     let changed = editor.item_changed(item);
     let l = label(ui, cat, cat.tr(text_label(f)), changed);
     let response = ui
@@ -204,4 +216,12 @@ fn lines(ui: &mut Ui, cat: &Catalog, editor: &mut Editor, item: Item) {
         )
         .labelled_by(l.id);
     mark(ui, cat, response, editor.error(item));
+}
+
+/// A text too long to be edited here (the index may hold only its beginning): its value read-only, and why.
+fn too_long(ui: &mut Ui, cat: &Catalog, value: &str) {
+    ui.vertical(|ui| {
+        ui.add_enabled(false, Label::new(value).wrap());
+        ui.weak(cat.tr("edit.too_long"));
+    });
 }

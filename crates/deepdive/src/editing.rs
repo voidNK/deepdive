@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use deepdive_core::edit::{
-    Edit, EditError, ListEdit, ListField, TextField, Written, check_editable, is_jpeg_name, write_edit,
+    Edit, EditError, ListEdit, ListField, TextField, Written, check_editable, is_jpeg_name, may_be_cut, write_edit,
 };
 use deepdive_core::extract::Tools;
 use deepdive_core::model::FileId;
@@ -19,30 +19,34 @@ use deepdive_core::store::FileDetail;
 
 // ---- the file system seam -------------------------------------------------------------------------------------
 
+/// Size and mtime of a file as the index knows them: a file that no longer has them is refused (`Changed`).
+pub type Stamp = (u64, i64);
+
 /// What checks and writes files. Behind a trait so that UI tests can record the calls instead of writing.
 pub trait Writer: Send + Sync {
     /// Whether `path` can be edited (see `check_editable`); changes nothing.
-    fn check(&self, path: &Path) -> Result<(), EditError>;
-    /// Writes `edit` into the file safely and reads it back (see `write_edit`).
-    fn write(&self, path: &Path, edit: &Edit) -> Result<Written, EditError>;
+    fn check(&self, path: &Path, expected: Option<Stamp>) -> Result<(), EditError>;
+    /// Writes `edit` into the file safely and reads it back (see `write_edit`); `None` when nothing changes in it
+    /// (it is not written).
+    fn write(&self, path: &Path, expected: Option<Stamp>, edit: &Edit) -> Result<Option<Written>, EditError>;
 }
 
 /// The real thing: the safe JPEG writer of the core.
 pub struct FileWriter;
 
 impl Writer for FileWriter {
-    fn check(&self, path: &Path) -> Result<(), EditError> {
-        check_editable(path)
+    fn check(&self, path: &Path, expected: Option<Stamp>) -> Result<(), EditError> {
+        check_editable(path, expected)
     }
 
-    fn write(&self, path: &Path, edit: &Edit) -> Result<Written, EditError> {
+    fn write(&self, path: &Path, expected: Option<Stamp>, edit: &Edit) -> Result<Option<Written>, EditError> {
         // only JPEGs are written: extraction never needs ffprobe or ffmpeg here
         let tools = Tools {
             ffprobe: None,
             ffmpeg: None,
             timeout: Duration::from_secs(30),
         };
-        write_edit(path, edit, &tools)
+        write_edit(path, edit, &tools, expected)
     }
 }
 
@@ -54,11 +58,13 @@ pub enum WriterCall {
 }
 
 /// A writer for tests: records the calls and touches no file. Checks pass and writes succeed with `written` unless
-/// told to fail.
+/// told to fail (or to find nothing to change).
 pub struct RecordingWriter {
     calls: Mutex<Vec<WriterCall>>,
+    expected: Mutex<Vec<Option<Stamp>>>,
     check_error: Mutex<Option<EditError>>,
     write_error: Mutex<Option<EditError>>,
+    unchanged: Mutex<bool>,
     written: Written,
 }
 
@@ -66,8 +72,10 @@ impl Default for RecordingWriter {
     fn default() -> Self {
         RecordingWriter {
             calls: Mutex::default(),
+            expected: Mutex::default(),
             check_error: Mutex::default(),
             write_error: Mutex::default(),
+            unchanged: Mutex::default(),
             written: Written {
                 size: 1,
                 mtime: 1,
@@ -80,6 +88,11 @@ impl Default for RecordingWriter {
 impl RecordingWriter {
     pub fn calls(&self) -> Vec<WriterCall> {
         self.calls.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The size and mtime each call expected the file to have, in the order of [`Self::calls`].
+    pub fn expected(&self) -> Vec<Option<Stamp>> {
+        self.expected.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The writes only, as (path, edit).
@@ -103,14 +116,20 @@ impl RecordingWriter {
         *self.write_error.lock().unwrap_or_else(|e| e.into_inner()) = error;
     }
 
-    fn record(&self, call: WriterCall) {
+    /// Every following write finds nothing to change (`false`: they write again).
+    pub fn find_unchanged(&self, unchanged: bool) {
+        *self.unchanged.lock().unwrap_or_else(|e| e.into_inner()) = unchanged;
+    }
+
+    fn record(&self, call: WriterCall, expected: Option<Stamp>) {
         self.calls.lock().unwrap_or_else(|e| e.into_inner()).push(call);
+        self.expected.lock().unwrap_or_else(|e| e.into_inner()).push(expected);
     }
 }
 
 impl Writer for RecordingWriter {
-    fn check(&self, path: &Path) -> Result<(), EditError> {
-        self.record(WriterCall::Check(path.to_path_buf()));
+    fn check(&self, path: &Path, expected: Option<Stamp>) -> Result<(), EditError> {
+        self.record(WriterCall::Check(path.to_path_buf()), expected);
         self.check_error
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -118,11 +137,12 @@ impl Writer for RecordingWriter {
             .map_or(Ok(()), Err)
     }
 
-    fn write(&self, path: &Path, edit: &Edit) -> Result<Written, EditError> {
-        self.record(WriterCall::Write(path.to_path_buf(), edit.clone()));
+    fn write(&self, path: &Path, expected: Option<Stamp>, edit: &Edit) -> Result<Option<Written>, EditError> {
+        self.record(WriterCall::Write(path.to_path_buf(), edit.clone()), expected);
         match self.write_error.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             Some(e) => Err(e),
-            None => Ok(self.written.clone()),
+            None if *self.unchanged.lock().unwrap_or_else(|e| e.into_inner()) => Ok(None),
+            None => Ok(Some(self.written.clone())),
         }
     }
 }
@@ -132,12 +152,17 @@ impl Writer for RecordingWriter {
 /// Work for the edit thread. One job runs at a time, in the order sent (files are never written in parallel).
 #[derive(Debug)]
 pub enum Job {
-    /// Whether the file can be edited (before the editor opens).
-    Check { id: FileId, path: PathBuf },
-    /// Writes an edit into one file.
+    /// Whether the file can be edited (before the editor opens); `expected`: size and mtime from the index.
+    Check {
+        id: FileId,
+        path: PathBuf,
+        expected: Option<Stamp>,
+    },
+    /// Writes an edit into one file; `expected`: size and mtime from the index the editor was filled from.
     Write {
         id: FileId,
         path: PathBuf,
+        expected: Option<Stamp>,
         edit: Edit,
         /// One file of an edit of several (see [`batch`]).
         batch: bool,
@@ -156,7 +181,8 @@ pub enum Outcome {
         batch: bool,
         epoch: u64,
         id: FileId,
-        result: Result<Box<Written>, EditError>,
+        /// `None`: nothing changed in the file, it was not written.
+        result: Result<Option<Box<Written>>, EditError>,
     },
 }
 
@@ -175,16 +201,22 @@ impl Worker {
         let spawned = std::thread::Builder::new().name("iptc-edit".into()).spawn(move || {
             for (writer, epoch, job) in jobs {
                 let outcome = match job {
-                    Job::Check { id, path } => Outcome::Checked {
+                    Job::Check { id, path, expected } => Outcome::Checked {
                         epoch,
                         id,
-                        result: writer.check(&path),
+                        result: writer.check(&path, expected),
                     },
-                    Job::Write { id, path, edit, batch } => Outcome::Written {
+                    Job::Write {
+                        id,
+                        path,
+                        expected,
+                        edit,
+                        batch,
+                    } => Outcome::Written {
                         batch,
                         epoch,
                         id,
-                        result: writer.write(&path, &edit).map(Box::new),
+                        result: writer.write(&path, expected, &edit).map(|w| w.map(Box::new)),
                     },
                 };
                 if done.send(outcome).is_err() {
@@ -214,13 +246,16 @@ pub enum Availability {
 }
 
 /// Why a file cannot be edited now, in this order: demo (never writes), not a JPEG, folder offline, the index is
-/// being moved, an edit window is open (`busy`), the last check failed; else whether its check runs.
+/// being moved, an edit window is open (`busy`), its metadata is not read yet or could not be read (`extracted`
+/// false: the editor would start from empty values), the last check failed; else whether its check runs.
+#[allow(clippy::too_many_arguments)]
 pub fn availability(
     demo: bool,
     rel_path: &str,
     reachable: bool,
     hold_writes: bool,
     busy: bool,
+    extracted: bool,
     check: Option<&Result<(), EditError>>,
     checking: bool,
 ) -> Availability {
@@ -234,6 +269,8 @@ pub fn availability(
         Availability::Disabled("edit.moving")
     } else if busy {
         Availability::Disabled("edit.already_open")
+    } else if !extracted {
+        Availability::Disabled("edit.not_extracted")
     } else if let Some(Err(e)) = check {
         Availability::Disabled(e.key())
     } else if checking {
@@ -450,6 +487,24 @@ fn indexed_list(f: ListField, d: &FileDetail) -> String {
     }
 }
 
+/// The items of a list field in the index (those joined by ", " in the index split again, like the core does).
+fn indexed_items(f: ListField, d: &FileDetail) -> Vec<String> {
+    let m = &d.meta;
+    let joined = |v: &Option<String>| -> Vec<String> {
+        v.as_deref()
+            .map(|s| s.split(", ").map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    match f {
+        ListField::Keywords => d.keywords.clone(),
+        ListField::Persons => d.persons.clone(),
+        ListField::Categories => d.categories.clone(),
+        ListField::SceneCodes => joined(&m.scene_codes),
+        ListField::SubjectCodes => joined(&m.subject_codes),
+        ListField::Organisations => joined(&m.organisations),
+    }
+}
+
 fn read_only_value(r: ReadOnly, d: &FileDetail) -> String {
     let m = &d.meta;
     let v = match r {
@@ -486,12 +541,18 @@ pub struct Editor {
     pub id: FileId,
     pub path: PathBuf,
     pub name: String,
+    /// Size and mtime of the file in the index the values come from: a file changed since is not written.
+    pub stamp: Stamp,
     pub tab: EditTab,
     pub phase: Phase,
     texts: Vec<String>,
     texts_before: Vec<String>,
+    /// Texts that may be cut in the index (see `may_be_cut`): shown, but not editable here.
+    cut: Vec<bool>,
     lists: Vec<String>,
     lists_before: Vec<String>,
+    /// The items of each list in the index (an item may hold a comma, e.g. "Doe, John").
+    items_before: Vec<Vec<String>>,
     read_only: Vec<String>,
 }
 
@@ -504,12 +565,15 @@ impl Editor {
             id: d.id,
             path,
             name: d.name.clone(),
+            stamp: (d.size, d.mtime),
             tab: EditTab::Content,
             phase: Phase::Editing,
+            cut: texts.iter().map(|t| may_be_cut(t)).collect(),
             texts_before: texts.clone(),
             texts,
             lists_before: lists.clone(),
             lists,
+            items_before: ListField::ALL.iter().map(|f| indexed_items(*f, d)).collect(),
             read_only: ReadOnly::ALL.iter().map(|r| read_only_value(*r, d)).collect(),
         }
     }
@@ -535,16 +599,44 @@ impl Editor {
         &self.read_only[i]
     }
 
-    /// Whether a text differs from the index (spaces around it do not count).
-    pub fn text_changed(&self, f: TextField) -> bool {
-        let i = text_index(f);
-        self.texts[i].trim() != self.texts_before[i].trim()
+    /// The text may be cut in the index (too long): it is shown read-only and never written from here.
+    pub fn is_cut(&self, f: TextField) -> bool {
+        self.cut[text_index(f)]
     }
 
-    /// Whether a list has other items than in the index (spaces around the commas do not count).
-    pub fn list_changed(&self, f: ListField) -> bool {
+    /// Whether a text differs from the index (spaces around it do not count); never for a cut one.
+    pub fn text_changed(&self, f: TextField) -> bool {
+        let i = text_index(f);
+        !self.cut[i] && self.texts[i].trim() != self.texts_before[i].trim()
+    }
+
+    /// The change of a list against the index: the entries typed that were not there are added; an item of the
+    /// index is removed when none of its comma-separated parts is left (so "Doe, John" stays as it is unless both
+    /// "Doe" and "John" are gone). Every other item of the file stays, whatever the index knew of it.
+    fn list_edit(&self, f: ListField) -> Option<ListEdit> {
         let i = list_index(f);
-        split_list(&self.lists[i]) != split_list(&self.lists_before[i])
+        let now = split_list(&self.lists[i]);
+        let before = split_list(&self.lists_before[i]);
+        let mut add: Vec<String> = Vec::new();
+        for t in &now {
+            if !before.contains(t) && !add.contains(t) {
+                add.push(t.clone());
+            }
+        }
+        let remove: Vec<String> = self.items_before[i]
+            .iter()
+            .filter(|item| {
+                let parts = split_list(item);
+                !parts.is_empty() && parts.iter().all(|p| !now.contains(p))
+            })
+            .cloned()
+            .collect();
+        (!add.is_empty() || !remove.is_empty()).then_some(ListEdit::Change { add, remove })
+    }
+
+    /// Whether entries of a list were added or removed (order and spaces around the commas do not count).
+    pub fn list_changed(&self, f: ListField) -> bool {
+        self.list_edit(f).is_some()
     }
 
     pub fn item_changed(&self, item: Item) -> bool {
@@ -576,7 +668,7 @@ impl Editor {
                 ..Edit::default()
             },
             Item::List(f) => Edit {
-                lists: vec![(f, ListEdit::Replace(split_list(&self.lists[list_index(f)])))],
+                lists: vec![(f, self.list_edit(f)?)],
                 ..Edit::default()
             },
             Item::ReadOnly(_) => return None,
@@ -602,7 +694,8 @@ impl Editor {
         self.phase != Phase::Saving && self.is_changed() && !self.has_errors()
     }
 
-    /// The changed fields only: a text as its new value (`None`: cleared), a list replaced as a whole.
+    /// The changed fields only: a text as its new value (`None`: cleared), a list as the items added and removed
+    /// (see [`Self::list_edit`]), applied to what the file holds when it is written.
     pub fn to_edit(&self) -> Edit {
         let texts = TextField::ALL
             .iter()
@@ -614,8 +707,7 @@ impl Editor {
             .collect();
         let lists = ListField::ALL
             .iter()
-            .filter(|f| self.list_changed(**f))
-            .map(|f| (*f, ListEdit::Replace(split_list(&self.lists[list_index(*f)]))))
+            .filter_map(|f| self.list_edit(*f).map(|e| (*f, e)))
             .collect();
         Edit { texts, lists }
     }
@@ -639,6 +731,8 @@ pub enum Event {
     Saved { id: FileId, written: Box<Written> },
     /// `id` was written, but could not be read back (the next index run updates it).
     SavedNotReread { id: FileId },
+    /// The edit of `id` changed nothing in the file: it was not written.
+    Unchanged { id: FileId },
     /// A write failed while its editor was no longer open.
     Failed { id: FileId, error: EditError },
     /// A file of an edit of several was written: its new state goes to the index without a search of its own.
@@ -696,8 +790,9 @@ impl Editing {
         }
     }
 
-    /// Checks `path` on the worker; the editor opens when it passes (see [`Event::Editable`]).
-    pub fn request(&mut self, id: FileId, path: PathBuf) {
+    /// Checks `path` on the worker (it must still have the size and mtime `stamp` of the index); the editor opens
+    /// when it passes (see [`Event::Editable`]).
+    pub fn request(&mut self, id: FileId, path: PathBuf, stamp: Stamp) {
         if self.check.as_ref().is_some_and(|c| c.id == id && c.result.is_none()) {
             return;
         }
@@ -706,7 +801,11 @@ impl Editing {
             path: path.clone(),
             result: None,
         });
-        self.send(Job::Check { id, path });
+        self.send(Job::Check {
+            id,
+            path,
+            expected: Some(stamp),
+        });
     }
 
     /// Forgets a failed check of another file than `selected` (a new selection may be checked again).
@@ -730,6 +829,7 @@ impl Editing {
         let job = Job::Write {
             id: editor.id,
             path: editor.path.clone(),
+            expected: Some(editor.stamp),
             edit: editor.to_edit(),
             batch: false,
         };
@@ -784,9 +884,11 @@ impl Editing {
         }
         match b.next_job() {
             batch::Next::Write { id, path, edit } => {
+                // the edit changes items and sets values against what each file holds: no index values to be stale
                 self.send(Job::Write {
                     id,
                     path,
+                    expected: None,
                     edit,
                     batch: true,
                 });
@@ -829,10 +931,11 @@ impl Editing {
                     // the window counts it; when it was closed meanwhile, the file still goes to the index
                     let counted = self.batch.as_mut().is_some_and(|b| b.written(id, &result));
                     let changed = match result {
-                        Ok(written) => {
+                        Ok(Some(written)) => {
                             events.push(Event::BatchSaved { id, written });
                             1
                         }
+                        Ok(None) => 0,
                         Err(EditError::WrittenNotReread(e)) => {
                             log::warn!("edited file {id} not readable again: {e}");
                             1
@@ -855,7 +958,10 @@ impl Editing {
                             if open.is_some() {
                                 self.editor = None;
                             }
-                            events.push(Event::Saved { id, written });
+                            events.push(match written {
+                                Some(written) => Event::Saved { id, written },
+                                None => Event::Unchanged { id },
+                            });
                         }
                         Err(EditError::WrittenNotReread(e)) => {
                             log::warn!("edited file {id} not readable again: {e}");
@@ -911,6 +1017,7 @@ mod tests {
             categories: vec![],
             tags: vec![],
             error: None,
+            extracted: true,
         }
     }
 
@@ -923,39 +1030,44 @@ mod tests {
         let failed = Err(EditError::ReadOnly);
         let passed = Ok(());
         assert_eq!(
-            availability(true, "a.png", false, true, false, None, false),
+            availability(true, "a.png", false, true, false, true, None, false),
             Availability::Disabled("demo.data_hint")
         );
         assert_eq!(
-            availability(false, "a.png", false, true, false, None, false),
+            availability(false, "a.png", false, true, false, true, None, false),
             Availability::Disabled("edit.err.not_jpeg")
         );
         assert_eq!(
-            availability(false, "a.jpg", false, true, false, None, false),
+            availability(false, "a.jpg", false, true, false, true, None, false),
             Availability::Disabled("action.offline")
         );
         assert_eq!(
-            availability(false, "a.jpg", true, true, false, None, false),
+            availability(false, "a.jpg", true, true, false, true, None, false),
             Availability::Disabled("edit.moving")
         );
         assert_eq!(
-            availability(false, "a.jpg", true, false, true, Some(&failed), false),
+            availability(false, "a.jpg", true, false, true, true, Some(&failed), false),
             Availability::Disabled("edit.already_open")
         );
         assert_eq!(
-            availability(false, "a.jpg", true, false, false, Some(&failed), false),
+            availability(false, "a.jpg", true, false, false, false, Some(&failed), false),
+            Availability::Disabled("edit.not_extracted"),
+            "metadata pending or failed: the editor would start from nothing"
+        );
+        assert_eq!(
+            availability(false, "a.jpg", true, false, false, true, Some(&failed), false),
             Availability::Disabled("edit.err.read_only")
         );
         assert_eq!(
-            availability(false, "a.jpg", true, false, false, None, true),
+            availability(false, "a.jpg", true, false, false, true, None, true),
             Availability::Checking
         );
         assert_eq!(
-            availability(false, "a.jpg", true, false, false, Some(&passed), false),
+            availability(false, "a.jpg", true, false, false, true, Some(&passed), false),
             Availability::Ready
         );
         assert_eq!(
-            availability(false, "a.jpg", true, false, false, None, false),
+            availability(false, "a.jpg", true, false, false, true, None, false),
             Availability::Ready
         );
     }
@@ -992,10 +1104,118 @@ mod tests {
                 texts: vec![(TextField::Title, Some("Brunnen".into())), (TextField::City, None)],
                 lists: vec![(
                     ListField::Keywords,
-                    ListEdit::Replace(vec!["Rom".into(), "Trevi".into()])
+                    ListEdit::Change {
+                        add: vec!["Trevi".into()],
+                        remove: vec!["Urlaub".into()]
+                    }
                 )],
             }
         );
+        *e.list_mut(ListField::Keywords) = "Urlaub, Rom".into();
+        assert!(!e.list_changed(ListField::Keywords), "the order does not count");
+    }
+
+    /// The editor sends what was added and removed, never the index's copy of a list: items the index does not know
+    /// (not read yet, changed in another program) stay in the file, and so does an item with a comma.
+    #[test]
+    fn lists_are_sent_as_changes_against_the_index() {
+        let mut d = detail();
+        d.persons = vec!["Doe, John".into(), "Anna".into()];
+        d.meta.subject_codes = Some("IPTC:01, IPTC:02".into());
+        let mut e = Editor::new(PathBuf::from("b.jpg"), &d);
+        assert_eq!(e.list(ListField::Persons), "Doe, John, Anna");
+        // another item removed: the one with a comma is untouched
+        *e.list_mut(ListField::Persons) = "Doe, John".into();
+        *e.list_mut(ListField::SubjectCodes) = "IPTC:02, IPTC:03".into();
+        assert_eq!(
+            e.to_edit().lists,
+            vec![
+                (
+                    ListField::Persons,
+                    ListEdit::Change {
+                        add: vec![],
+                        remove: vec!["Anna".into()]
+                    }
+                ),
+                (
+                    ListField::SubjectCodes,
+                    ListEdit::Change {
+                        add: vec!["IPTC:03".into()],
+                        remove: vec!["IPTC:01".into()]
+                    }
+                ),
+            ]
+        );
+        // only one part of it gone: the item stays; all parts gone: it is removed
+        *e.list_mut(ListField::Persons) = "Doe, Anna".into();
+        assert!(!e.list_changed(ListField::Persons));
+        *e.list_mut(ListField::Persons) = "Anna, Ben".into();
+        assert_eq!(
+            e.to_edit().lists[0],
+            (
+                ListField::Persons,
+                ListEdit::Change {
+                    add: vec!["Ben".into()],
+                    remove: vec!["Doe, John".into()]
+                }
+            )
+        );
+        // a change of case is a removal and an addition
+        *e.list_mut(ListField::Persons) = "Doe, John, anna".into();
+        assert_eq!(
+            e.to_edit().lists[0],
+            (
+                ListField::Persons,
+                ListEdit::Change {
+                    add: vec!["anna".into()],
+                    remove: vec!["Anna".into()]
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn a_text_that_may_be_cut_in_the_index_is_read_only() {
+        let mut d = detail();
+        d.meta.description = Some("x".repeat(deepdive_core::edit::MAX_TEXT));
+        d.meta.headline = Some("y".repeat(200));
+        let mut e = Editor::new(PathBuf::from("b.jpg"), &d);
+        assert!(e.is_cut(TextField::Description));
+        assert!(!e.is_cut(TextField::Headline));
+        *e.text_mut(TextField::Description) = "kurz".into();
+        assert!(!e.text_changed(TextField::Description), "never written from here");
+        assert!(!e.can_save());
+        assert_eq!(e.to_edit(), Edit::default());
+    }
+
+    #[test]
+    fn the_editor_writes_with_the_index_stamp() {
+        let writer = Arc::new(RecordingWriter::default());
+        let mut editing = Editing::new(writer.clone(), Arc::new(|| {}));
+        let mut d = detail();
+        (d.size, d.mtime) = (4242, 777);
+        editing.request(7, "b.jpg".into(), (d.size, d.mtime));
+        wait_events(&mut editing, 1);
+        let mut e = Editor::new(PathBuf::from("b.jpg"), &d);
+        *e.text_mut(TextField::City) = "Rom".into();
+        editing.editor = Some(e);
+        editing.save();
+        wait_events(&mut editing, 1);
+        assert_eq!(writer.expected(), [Some((4242, 777)), Some((4242, 777))]);
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_closes_without_saving() {
+        let writer = Arc::new(RecordingWriter::default());
+        writer.find_unchanged(true);
+        let mut editing = Editing::new(writer.clone(), Arc::new(|| {}));
+        let mut e = editor();
+        *e.text_mut(TextField::City) = "Rom".into();
+        editing.editor = Some(e);
+        editing.save();
+        let events = wait_events(&mut editing, 1);
+        assert!(matches!(&events[..], [Event::Unchanged { id: 7 }]));
+        assert!(editing.editor.is_none());
     }
 
     #[test]
@@ -1032,14 +1252,14 @@ mod tests {
     fn a_passed_check_opens_and_a_failed_one_is_kept_until_another_selection() {
         let writer = Arc::new(RecordingWriter::default());
         let mut editing = Editing::new(writer.clone(), Arc::new(|| {}));
-        editing.request(7, "b.jpg".into());
+        editing.request(7, "b.jpg".into(), (1, 1));
         assert_eq!(editing.check_of(7), (None, true));
         let events = wait_events(&mut editing, 1);
         assert!(matches!(&events[..], [Event::Editable { id: 7, path }] if path == Path::new("b.jpg")));
         assert_eq!(editing.check_of(7), (None, false));
 
         writer.fail_checks(Some(EditError::ReadOnly));
-        editing.request(7, "b.jpg".into());
+        editing.request(7, "b.jpg".into(), (1, 1));
         let start = Instant::now();
         while editing.check_of(7).1 {
             assert!(editing.poll().is_empty());
@@ -1109,7 +1329,7 @@ mod tests {
     fn answers_for_a_replaced_index_are_dropped() {
         let writer = Arc::new(RecordingWriter::default());
         let mut editing = Editing::new(writer.clone(), Arc::new(|| {}));
-        editing.request(7, "b.jpg".into());
+        editing.request(7, "b.jpg".into(), (1, 1));
         editing.forget();
         let start = Instant::now();
         while writer.calls().is_empty() {
@@ -1126,14 +1346,52 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("a.jpg");
         std::fs::write(&p, deepdive_testkit::jpeg_image(8, 8)).unwrap();
-        FileWriter.check(&p).unwrap();
+        FileWriter.check(&p, None).unwrap();
+        let md = std::fs::metadata(&p).unwrap();
+        let stamp = (
+            md.len(),
+            md.modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64,
+        );
+        FileWriter.check(&p, Some(stamp)).unwrap();
+        assert_eq!(
+            FileWriter.check(&p, Some((stamp.0 + 1, stamp.1))),
+            Err(EditError::Changed)
+        );
         let edit = Edit {
             texts: vec![(TextField::City, Some("Rom".into()))],
             ..Edit::default()
         };
-        let w = FileWriter.write(&p, &edit).unwrap();
+        let w = FileWriter.write(&p, None, &edit).unwrap().expect("written");
         assert_eq!(w.extracted.meta.city.as_deref(), Some("Rom"));
         assert_eq!(w.size, std::fs::metadata(&p).unwrap().len());
+    }
+
+    /// Review finding: the index's copy of a list (empty while the file is not read yet, stale after another
+    /// program tagged it) never replaces what the file holds.
+    #[test]
+    fn adding_a_keyword_keeps_the_ones_the_index_does_not_know() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.jpg");
+        let iim = deepdive_testkit::iptc_iim(&[(2, 25, b"alt1"), (2, 25, b"alt2")]);
+        let irb = deepdive_testkit::photoshop_irb(&iim, None);
+        let xmp = deepdive_testkit::xmp_packet(
+            "<Iptc4xmpExt:PersonInImage xmlns:Iptc4xmpExt=\"http://iptc.org/std/Iptc4xmpExt/2008-02-29/\">\n             <rdf:Bag><rdf:li>Doe, John</rdf:li><rdf:li>Anna</rdf:li></rdf:Bag></Iptc4xmpExt:PersonInImage>",
+        );
+        std::fs::write(&p, deepdive_testkit::jpeg(None, Some(&irb), Some(&xmp), 100)).unwrap();
+        // what the index knows: no keywords yet, the persons as they are
+        let mut index = detail();
+        index.keywords = vec![];
+        index.persons = vec!["Doe, John".into(), "Anna".into()];
+        let mut e = Editor::new(p.clone(), &index);
+        *e.list_mut(ListField::Keywords) = "neu".into();
+        *e.list_mut(ListField::Persons) = "Doe, John".into();
+        let w = FileWriter.write(&p, None, &e.to_edit()).unwrap().expect("written");
+        assert_eq!(w.extracted.keywords, ["alt1", "alt2", "neu"]);
+        assert_eq!(w.extracted.persons, ["Doe, John"], "the item with a comma survives");
     }
 
     /// Pumps and polls until the edit of several files ends; returns all events.

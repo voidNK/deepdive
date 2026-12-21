@@ -2440,6 +2440,7 @@ mod tests {
             categories: vec![],
             tags: vec![],
             error: None,
+            extracted: true,
         };
         let now = Instant::now();
         let mut lib = library();

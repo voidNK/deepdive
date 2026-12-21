@@ -23,7 +23,7 @@ use crate::extract::tool::ToolTimeout;
 use crate::extract::{IO_ERROR_PREFIX, VANISHED_ERROR, extract_file, is_io_class};
 use crate::index::scan::{ScanOptions, ScanReport, scan_root};
 use crate::index::{emit, panic_message, root_gone};
-use crate::model::{Extracted, FileId, Root, RootId, RootStatus};
+use crate::model::{Extracted, Root, RootId, RootStatus};
 use crate::store::{LOCK_TIMEOUT_SECS, PendingFile, Store};
 
 /// Results per `save_extracted` call (and files fetched per round).
@@ -75,7 +75,8 @@ pub struct IndexJob {
     pub allow_delete_up_to: Option<u64>,
 }
 
-type ExtractResult = (FileId, Result<Extracted, String>);
+/// id, size and mtime of the row when fetched, what extraction found (see `Store::save_extracted_if_unchanged`).
+type ExtractResult = crate::store::StampedResult;
 
 fn now_secs() -> i64 {
     SystemTime::now()
@@ -484,7 +485,7 @@ fn extract_pending(ctx: &Ctx<'_>, ready: &HashSet<RootId>, stats: &mut Stats) ->
                         if res.is_err() && ctx.root_is_gone(&f) {
                             continue; // root unreachable: stays pending, no error is stored
                         }
-                        let _ = res_tx.send((f.id, res));
+                        let _ = res_tx.send((f.id, f.size, f.mtime, res));
                     }
                 });
             }
@@ -535,8 +536,8 @@ fn flush(store: &dyn Store, buf: &mut Vec<ExtractResult>, stats: &mut Stats) -> 
     if buf.is_empty() {
         return Ok(());
     }
-    store.save_extracted(buf)?;
-    for (_, r) in buf.iter() {
+    store.save_extracted_if_unchanged(buf)?;
+    for (.., r) in buf.iter() {
         if r.is_ok() {
             stats.extracted += 1;
         } else {
@@ -550,7 +551,7 @@ fn flush(store: &dyn Store, buf: &mut Vec<ExtractResult>, stats: &mut Stats) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{FileKind, Space, SpaceId};
+    use crate::model::{FileId, FileKind, Space, SpaceId};
     use crate::query::{Facet, Page, Query, SearchPage};
     use crate::store::{FileDetail, FolderAdded, ScannedFile, SqliteStore};
     use deepdive_testkit::tiny_jpeg;
@@ -692,6 +693,8 @@ mod tests {
             root_path: t.path().to_string_lossy().into_owned(),
             rel_path: "sub/gone.jpg".into(),
             kind: FileKind::Image,
+            size: 0,
+            mtime: 0,
         };
         assert_eq!(extract_one(&f, &tools()).unwrap_err(), VANISHED_ERROR);
     }
@@ -749,6 +752,8 @@ mod tests {
             root_path: d.path().to_string_lossy().into_owned(),
             rel_path: "v.mkv".into(),
             kind: FileKind::Video,
+            size: 0,
+            mtime: 0,
         };
         let msg = extract_one(&f, &t).unwrap_err();
         assert!(msg.starts_with(IO_ERROR_PREFIX) && msg.contains("timed out"), "{msg}");
@@ -1010,6 +1015,9 @@ mod tests {
         }
         fn save_extracted(&self, results: &[(FileId, Result<Extracted, String>)]) -> anyhow::Result<()> {
             self.inner.save_extracted(results)
+        }
+        fn save_extracted_if_unchanged(&self, results: &[crate::store::StampedResult]) -> anyhow::Result<()> {
+            self.inner.save_extracted_if_unchanged(results)
         }
         fn save_edited(&self, id: FileId, size: u64, mtime: i64, ex: &Extracted) -> anyhow::Result<()> {
             self.inner.save_edited(id, size, mtime, ex)

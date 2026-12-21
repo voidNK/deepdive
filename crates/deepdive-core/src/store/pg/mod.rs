@@ -801,8 +801,8 @@ impl Store for PgStore {
 
     fn pending_meta(&self, limit: usize, roots: Option<&[RootId]>) -> Result<Vec<PendingFile>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let base = "SELECT f.id, f.root_id, r.path, f.rel_path, f.kind FROM file f JOIN root r ON r.id = f.root_id \
-                    WHERE f.meta_state = $1";
+        let base = "SELECT f.id, f.root_id, r.path, f.rel_path, f.kind, f.size, f.mtime FROM file f \
+                    JOIN root r ON r.id = f.root_id WHERE f.meta_state = $1";
         let mut c = self.conn()?;
         let rows = match roots {
             None => c.query(
@@ -823,12 +823,23 @@ impl Store for PgStore {
                 root_path: r.get(2),
                 rel_path: r.get(3),
                 kind: kind_from(r.get(4)),
+                size: r.get::<_, i64>(5) as u64,
+                mtime: r.get(6),
             })
             .collect())
     }
 
     fn save_extracted(&self, results: &[(FileId, std::result::Result<Extracted, String>)]) -> Result<()> {
-        write::save_extracted(self, results)
+        let all: Vec<_> = results.iter().map(|(id, r)| (*id, None, r)).collect();
+        write::save_extracted(self, &all)
+    }
+
+    fn save_extracted_if_unchanged(&self, results: &[crate::store::StampedResult]) -> Result<()> {
+        let all: Vec<_> = results
+            .iter()
+            .map(|(id, size, mtime, r)| (*id, Some((*size, *mtime)), r))
+            .collect();
+        write::save_extracted(self, &all)
     }
 
     fn save_edited(&self, id: FileId, size: u64, mtime: i64, ex: &Extracted) -> Result<()> {

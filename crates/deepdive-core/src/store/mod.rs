@@ -178,6 +178,9 @@ pub struct ScannedFile {
     pub mtime: i64,
 }
 
+/// A result of the indexer: id, size and mtime of the row when it was fetched, and what extraction found.
+pub type StampedResult = (FileId, u64, i64, std::result::Result<Extracted, String>);
+
 /// A file whose metadata still has to be extracted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingFile {
@@ -186,6 +189,10 @@ pub struct PendingFile {
     pub root_path: String,
     pub rel_path: String,
     pub kind: FileKind,
+    /// Size and mtime of the row when it was fetched: the result is only saved while they still match (see
+    /// `Store::save_extracted_if_unchanged`).
+    pub size: u64,
+    pub mtime: i64,
 }
 
 /// A file whose thumbnail still has to be made.
@@ -230,6 +237,8 @@ pub struct FileDetail {
     pub categories: Vec<String>,
     pub tags: Vec<RawTag>,
     pub error: Option<String>,
+    /// The metadata was read (state done): neither still pending nor failed.
+    pub extracted: bool,
 }
 /// A folder below an indexed folder (see `Store::subfolders`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -335,6 +344,11 @@ pub trait Store: Send + Sync {
     /// touched; the embedded preview is stored (replacing any thumbnail row) only for files whose thumbnail is still
     /// PENDING, so a finished thumbnail of an unchanged file survives a re-extraction.
     fn save_extracted(&self, results: &[(FileId, std::result::Result<Extracted, String>)]) -> Result<()>;
+    /// `save_extracted` for the indexer: each result carries the size and mtime its row had when `pending_meta`
+    /// returned it, and only takes effect while the row still has them. A file changed meanwhile keeps its newer
+    /// state: an edit saved with `save_edited` (the extraction may have read the old bytes), or a rescan that found
+    /// it changed again (it is still pending and is read again).
+    fn save_extracted_if_unchanged(&self, results: &[StampedResult]) -> Result<()>;
     /// After the app has written an edit into the file: stores the metadata read back from it like `save_extracted`
     /// (meta columns, tags, keywords, persons, categories, full text), sets `size` and `mtime` of the row to those of
     /// the new file and the metadata state to done (error cleared). Thumbnail row and state and the mark are not

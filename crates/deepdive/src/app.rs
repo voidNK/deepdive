@@ -1087,6 +1087,7 @@ impl App {
             reachable,
             self.lib.hold_writes,
             self.editing.is_open(),
+            detail.extracted,
             check,
             checking,
         ))
@@ -1102,7 +1103,7 @@ impl App {
             return;
         };
         let path = full_path(root, &detail.rel_path);
-        self.editing.request(detail.id, path);
+        self.editing.request(detail.id, path, (detail.size, detail.mtime));
     }
 
     /// "Save" in the editor: writes the changed fields, never in demo mode, outside edit mode or while the index is
@@ -1202,6 +1203,10 @@ impl App {
                     if changed > 0 {
                         self.lib.edits_done();
                     }
+                }
+                Event::Unchanged { .. } => {
+                    let text = self.cat.tr("edit.unchanged").to_string();
+                    self.lib.notice(text, false, Instant::now());
                 }
                 Event::SavedNotReread { .. } => {
                     let text = self.cat.tr("edit.err.written_not_reread").to_string();

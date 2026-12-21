@@ -8,7 +8,10 @@ use super::EditError;
 const IRB_SIG: &[u8] = b"Photoshop 3.0\0";
 const APP0: u8 = 0xE0;
 const APP1: u8 = 0xE1;
+const APP2: u8 = 0xE2;
 const APP13: u8 = 0xED;
+const COM: u8 = 0xFE;
+const MPF_SIG: &[u8] = b"MPF\0";
 /// Largest payload of a marker segment (the length field counts itself).
 pub(crate) const MAX_PAYLOAD: usize = 65533;
 
@@ -57,18 +60,38 @@ impl JpegParts<'_> {
     /// Replaces all segments with `marker` whose payload starts with `sig` by new segments with `payloads`
     /// (each at most [`MAX_PAYLOAD`] bytes, signature included), at the place of the first one. Without such a
     /// segment the new ones go after the APP0/APP1 segments at the start.
+    ///
+    /// The offsets of an MPF segment (APP2 `MPF\0`, the further images of a multi-picture file such as a depth map
+    /// or a preview) count from inside it to images after the scan, so nothing from it on may change in size: if a
+    /// segment to replace comes after it, the new ones go before it, and an old one after it is not dropped but
+    /// blanked into a comment segment of the same size.
     pub(crate) fn replace_segments(&mut self, marker: u8, sig: &[u8], payloads: &[Vec<u8>]) {
         let matches = |s: &Segment| s.marker == marker && s.payload().starts_with(sig);
-        let at = self.segments.iter().position(matches).unwrap_or_else(|| {
-            self.segments
+        let first = self.segments.iter().position(matches);
+        let mpf = self
+            .segments
+            .iter()
+            .position(|s| s.marker == APP2 && s.payload().starts_with(MPF_SIG));
+        let at = match (first, mpf) {
+            (Some(f), Some(m)) if m < f => m,
+            (Some(f), _) => f,
+            (None, _) => self
+                .segments
                 .iter()
                 .position(|s| s.marker != APP0 && s.marker != APP1)
-                .unwrap_or(self.segments.len())
-        });
+                .unwrap_or(self.segments.len()),
+        };
         // nothing before `at` matches
         let after = self.segments.split_off(at);
+        let fixed_from = mpf.map(|m| m.max(at) - at);
         self.segments.extend(payloads.iter().map(|p| Segment::new(marker, p)));
-        self.segments.extend(after.into_iter().filter(|s| !matches(s)));
+        for (i, s) in after.into_iter().enumerate() {
+            match (matches(&s), fixed_from) {
+                (false, _) => self.segments.push(s),
+                (true, Some(m)) if i > m => self.segments.push(blank(&s)),
+                (true, _) => {}
+            }
+        }
     }
 
     /// The Photoshop image resource block (without signature), concatenated over all its APP13 segments.
@@ -84,6 +107,18 @@ impl JpegParts<'_> {
             .map(|c| [IRB_SIG, c].concat())
             .collect();
         self.replace_segments(APP13, IRB_SIG, &payloads);
+    }
+}
+
+/// A comment segment (COM) of exactly the size of `s`, fill bytes before the marker included, holding zeros.
+fn blank(s: &Segment) -> Segment<'static> {
+    let mut raw = s.raw.to_vec();
+    raw[s.payload_at - 3] = COM;
+    raw[s.payload_at..].fill(0);
+    Segment {
+        marker: COM,
+        raw: Cow::Owned(raw),
+        payload_at: s.payload_at,
     }
 }
 

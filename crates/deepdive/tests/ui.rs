@@ -3694,7 +3694,7 @@ fn form_remembers_the_tab() {
 mod edit {
     use super::*;
     use deepdive::editing::batch::BatchPhase;
-    use deepdive::editing::{RecordingWriter, Writer, WriterCall};
+    use deepdive::editing::{RecordingWriter, Stamp, Writer, WriterCall};
     use deepdive_core::edit::{Edit, EditError, ListEdit, ListField, TextField, Written};
     use eframe::egui::{Key, Modifiers};
     use std::sync::Mutex;
@@ -3722,7 +3722,35 @@ mod edit {
         }
         ready(&mut h);
         seed(&mut h, &dir);
+        mark_read(&h, &dir);
         (h, dir, writer)
+    }
+
+    fn stamp_of(path: &Path) -> (u64, i64) {
+        let md = std::fs::metadata(path).unwrap();
+        let secs = md
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        (md.len(), secs as i64)
+    }
+
+    /// The seeded files as the indexer leaves them: metadata read, real size and mtime (the editor needs both).
+    fn mark_read(h: &Harness<'static, App>, dir: &Path) {
+        let store = h.state().store().unwrap().clone();
+        let tools = deepdive_core::extract::Tools {
+            ffprobe: None,
+            ffmpeg: None,
+            timeout: Duration::from_secs(5),
+        };
+        for hit in store.hit_refs(&Default::default()).unwrap() {
+            let path = dir.join(&hit.rel_path);
+            let read = deepdive_core::extract::extract_file(&path, FileKind::Image, &tools).unwrap();
+            let (size, mtime) = stamp_of(&path);
+            store.save_edited(hit.id, size, mtime, &read).unwrap();
+        }
     }
 
     fn edit_button<'h>(h: &'h Harness<'static, App>) -> Option<egui_kittest::Node<'h>> {
@@ -3837,7 +3865,7 @@ mod edit {
         open_editor(&mut h);
         type_into(&mut h, "Title", "Brunnen");
         h.get_by_role_and_label(Role::Button, "Save").click();
-        let message = "The file was changed meanwhile. Nothing was saved; please try again.";
+        let message = "The file was changed since deepdive last indexed it (or while saving). Nothing was saved. Update the index of its folder, then try again.";
         step_until(&mut h, "the error", |h| h.query_by_label(message).is_some());
         let editing = &h.state().editing;
         assert!(editing.is_open(), "the window stays");
@@ -3847,6 +3875,63 @@ mod edit {
                 .accesskit_node()
                 .is_disabled()
         );
+    }
+
+    /// A file whose metadata is not read yet (or failed) is not edited: the editor would start from empty values.
+    #[test]
+    fn a_file_not_read_yet_cannot_be_edited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, writer) = setup(tmp.path(), true, false);
+        let store = h.state().store().unwrap().clone();
+        let root = store.roots().unwrap()[0].id;
+        // found changed by a scan: pending again
+        let changed = ScannedFile {
+            rel_path: "bild1.jpg".into(),
+            name: "bild1.jpg".into(),
+            ext: "jpg".into(),
+            kind: FileKind::Image,
+            size: 5,
+            mtime: 1_800_000_000,
+        };
+        store.upsert_scanned(root, &[changed]).unwrap();
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        assert!(!h.state().lib.detail.as_ref().unwrap().extracted);
+        let hint = "The metadata of this file has not been read yet, or could not be read. Wait for the index run, or index the folder again.";
+        assert!(h.query_by_label(hint).is_some(), "says why");
+        assert!(edit_button(&h).unwrap().accesskit_node().is_disabled());
+        assert!(writer.calls().is_empty(), "nothing is checked");
+    }
+
+    /// The check and the write expect the size and mtime the index has: a file changed since is refused.
+    #[test]
+    fn the_editor_checks_and_writes_with_the_index_stamp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, dir, writer) = setup(tmp.path(), true, false);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        open_editor(&mut h);
+        type_into(&mut h, "Title", "Brunnen");
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        step_until(&mut h, "the write", |_| !writer.writes().is_empty());
+        let stamp = Some(stamp_of(&dir.join("bild1.jpg")));
+        assert_eq!(writer.expected(), [stamp, stamp]);
+    }
+
+    /// The real writer: a file changed by another program after the index saw it is not written.
+    #[test]
+    fn a_file_changed_after_indexing_is_refused_by_the_real_writer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, dir, _) = setup(tmp.path(), true, true);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        open_editor(&mut h);
+        let path = dir.join("bild1.jpg");
+        let mut other = std::fs::read(&path).unwrap();
+        other.extend([0, 0, 0]);
+        std::fs::write(&path, &other).unwrap();
+        type_into(&mut h, "Title", "Brunnen");
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        let message = "The file was changed since deepdive last indexed it (or while saving). Nothing was saved. Update the index of its folder, then try again.";
+        step_until(&mut h, "the error", |h| h.query_by_label(message).is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), other, "not written");
     }
 
     #[test]
@@ -3988,7 +4073,11 @@ mod edit {
         h.get_by_role_and_label(Role::Button, "Save").click();
         step_until(&mut h, "the index", |h| stored_size(h, one) == 1);
         assert_eq!(writer.writes(), [(dir.join("bild1.jpg"), title_edit("Brunnen"))]);
-        assert_eq!(stored_size(&h, two), 100, "the other file is untouched");
+        assert_eq!(
+            stored_size(&h, two),
+            stamp_of(&dir.join("bild2.jpg")).0,
+            "the other file is untouched"
+        );
     }
 
     #[test]
@@ -4079,7 +4168,10 @@ mod edit {
         h.get_by_role_and_label(Role::Button, "Yes").click();
         step_until(&mut h, "the summary", |h| batch_phase(h) == Some(BatchPhase::Finished));
         h.run();
-        assert!(h.query_by_label("3 changed, 1 skipped, 0 failed").is_some());
+        assert!(
+            h.query_by_label("3 changed, 0 unchanged, 1 skipped, 0 failed")
+                .is_some()
+        );
         let edit = Edit {
             texts: vec![(TextField::Title, Some("Brunnen".into()))],
             lists: vec![
@@ -4133,7 +4225,10 @@ mod edit {
         h.get_by_role_and_label(Role::Button, "Yes").click();
         step_until(&mut h, "the summary", |h| batch_phase(h) == Some(BatchPhase::Finished));
         h.run();
-        assert!(h.query_by_label("0 changed, 0 skipped, 3 failed").is_some());
+        assert!(
+            h.query_by_label("0 changed, 0 unchanged, 0 skipped, 3 failed")
+                .is_some()
+        );
         assert!(
             h.query_by_label("bild1.jpg: The file or its folder is read-only")
                 .is_some()
@@ -4163,12 +4258,12 @@ mod edit {
     }
 
     impl Writer for GatedWriter {
-        fn check(&self, path: &Path) -> Result<(), EditError> {
-            self.inner.check(path)
+        fn check(&self, path: &Path, expected: Option<Stamp>) -> Result<(), EditError> {
+            self.inner.check(path, expected)
         }
 
-        fn write(&self, path: &Path, edit: &Edit) -> Result<Written, EditError> {
-            let result = self.inner.write(path, edit);
+        fn write(&self, path: &Path, expected: Option<Stamp>, edit: &Edit) -> Result<Option<Written>, EditError> {
+            let result = self.inner.write(path, expected, edit);
             let _ = self.gate.lock().unwrap().recv();
             result
         }
@@ -4197,7 +4292,10 @@ mod edit {
         release.send(()).unwrap();
         step_until(&mut h, "the summary", |h| batch_phase(h) == Some(BatchPhase::Finished));
         h.run();
-        assert!(h.query_by_label("1 changed, 2 skipped, 0 failed").is_some());
+        assert!(
+            h.query_by_label("1 changed, 0 unchanged, 2 skipped, 0 failed")
+                .is_some()
+        );
         assert_eq!(writer.inner.writes().len(), 1, "no further file");
     }
 

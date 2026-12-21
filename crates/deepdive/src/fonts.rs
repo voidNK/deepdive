@@ -121,6 +121,7 @@ mod tests {
             categories: vec![],
             tags: vec![],
             error: None,
+            extracted: true,
         }
     }
 

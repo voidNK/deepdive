@@ -858,6 +858,7 @@ mod tests {
             categories: Vec::new(),
             tags: Vec::new(),
             error: None,
+            extracted: true,
         }
     }
 

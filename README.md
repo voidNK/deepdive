@@ -139,8 +139,12 @@ and date and always get the placeholder: ffmpeg cannot read them.
      clear the other fields. "Apply" asks for confirmation, shows the progress, can be cancelled, and ends with a
      summary of the files that were saved and those that were not.
    - *Safety.* deepdive writes a temporary file next to the original, checks it and only then replaces the original.
-     If anything fails, the original stays untouched. If a file changed since you opened it, it is refused. There is
-     no undo: the old values are gone once saved, so keep a backup of files you care about.
+     If anything fails, the original stays untouched. If a file changed since deepdive last indexed it (the editor is
+     filled from the index), it is refused: update the index of its folder first. A file whose metadata has not been
+     read yet cannot be edited. Lists only gain or lose the entries you added or removed. A symbolic link is followed
+     and the file it points to is edited. The original is replaced by the new file, so on network shares its
+     creation time and permissions may change. There is no undo: the old values are gone once saved, so keep a
+     backup of files you care about.
 7. **Log file.** deepdive writes `deepdive.log` (at most 1 MiB, then `deepdive.log.1`) into its data folder. The
    "i" button in the top bar shows the exact path and opens the folder.
 

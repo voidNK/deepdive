@@ -18,12 +18,29 @@ const XMP_SIG: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const XMP_EXT_SIG: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 const APP1: u8 = 0xE1;
 
-/// Applies `edit` to the JPEG `data` in memory and returns the new file bytes.
+/// Longest value extraction keeps of a text (in bytes, cut at a UTF-8 boundary): a longer value is cut in the index.
+pub const MAX_TEXT: usize = extract::xmp::MAX_TEXT;
+
+/// Whether a value read from the index may have been cut to [`MAX_TEXT`] (it is that long, give or take the bytes of
+/// one character): editing it would write the cut value back.
+pub fn may_be_cut(v: &str) -> bool {
+    v.len() + 4 > MAX_TEXT
+}
+
+/// Applies `edit` to the JPEG `data` in memory and returns the new file bytes (the same bytes when nothing changes;
+/// see [`edit_jpeg`]).
+pub fn edit_jpeg_bytes(data: &[u8], edit: &Edit) -> Result<Vec<u8>, EditError> {
+    Ok(edit_jpeg(data, edit)?.unwrap_or_else(|| data.to_vec()))
+}
+
+/// Applies `edit` to the JPEG `data` in memory and returns the new file bytes, or `None` when the edit changes
+/// nothing (every resolved value already is the current one: the file need not be written).
 ///
 /// The current values are read like `extract_file` reads the file, `edit` is resolved against them, and the
-/// resolved values are written into the XMP packet (created if missing) and the IIM block. The IIM block is only
-/// rewritten if the edit touches an IIM field and either an IIM value is set or an IRB exists (an edit of XMP-only
-/// fields never creates an APP13). Every other segment and all bytes from the scan on stay the same.
+/// resolved values are written into the XMP packet (created if missing and a value is written into it) and the IIM
+/// block. The IIM block is only rewritten if the edit touches an IIM field and either an IIM value is set or an IRB
+/// exists (an edit of XMP-only fields never creates an APP13). Every other segment and all bytes from the scan on
+/// stay the same.
 ///
 /// A rewritten IIM block gets a valid digest, so XMP wins the IIM/XMP merge afterwards. If the digest was stale,
 /// IIM had won for some fields; these fields are written into the XMP too, with the values extraction showed, so
@@ -31,20 +48,23 @@ const APP1: u8 = 0xE1;
 ///
 /// Finally the result is read back: every edited field must show its new value (as far as extraction keeps it,
 /// e.g. 1024 bytes of an XMP value), else `Invalid`.
-pub fn edit_jpeg_bytes(data: &[u8], edit: &Edit) -> Result<Vec<u8>, EditError> {
+pub fn edit_jpeg(data: &[u8], edit: &Edit) -> Result<Option<Vec<u8>>, EditError> {
     if !data.starts_with(&[0xFF, 0xD8]) {
         return Err(EditError::NotJpeg);
     }
     edit.validate()?;
     let mut parts = jpeg::split_jpeg(data)?;
     if edit.is_empty() {
-        return Ok(data.to_vec());
+        return Ok(None);
     }
     if !parts.payloads(APP1, XMP_EXT_SIG).is_empty() {
         return Err(EditError::ExtendedXmp);
     }
     let before = extract_jpeg_bytes(data).map_err(|e| EditError::Invalid(format!("unreadable metadata: {e:#}")))?;
     let r = resolve(edit, &before);
+    if is_current(&r, &before) {
+        return Ok(None);
+    }
 
     let old_xmp = match parts.payloads(APP1, XMP_SIG).first() {
         Some(p) => Some(
@@ -61,14 +81,28 @@ pub fn edit_jpeg_bytes(data: &[u8], edit: &Edit) -> Result<Vec<u8>, EditError> {
     } else {
         r.clone()
     };
-    let packet = xmp::rewrite_xmp(old_xmp.as_deref(), &xmp_values)?;
-    parts.replace_segments(APP1, XMP_SIG, &[[XMP_SIG, packet.as_bytes()].concat()]);
+    // a file without XMP gets a packet only when a value is written into it (not for clearing alone)
+    if old_xmp.is_some() || writes_a_value(&xmp_values) {
+        let packet = xmp::rewrite_xmp(old_xmp.as_deref(), &xmp_values)?;
+        parts.replace_segments(APP1, XMP_SIG, &[[XMP_SIG, packet.as_bytes()].concat()]);
+    }
     if write_iim {
         parts.set_irb(&iim::rewrite_iim(irb.as_deref(), &r));
     }
     let out = jpeg::join_jpeg(&parts);
     verify(&out, &r)?;
-    Ok(out)
+    Ok(Some(out))
+}
+
+/// Every resolved value already is the current one.
+fn is_current(r: &Resolved, current: &Extracted) -> bool {
+    r.texts.iter().all(|(f, v)| current_text(*f, current) == *v)
+        && r.lists.iter().all(|(f, items)| current_list(*f, current) == *items)
+}
+
+/// Some field gets a value (not only cleared).
+fn writes_a_value(r: &Resolved) -> bool {
+    r.texts.iter().any(|(_, v)| v.is_some()) || r.lists.iter().any(|(_, items)| !items.is_empty())
 }
 
 /// `r` plus the fields where the merge took a value other than the XMP one (IIM won because of a stale digest),
@@ -287,8 +321,10 @@ pub enum EditError {
     NotJpeg,
     NotFound,
     ReadOnly,
+    /// The original could not be replaced: another program holds it open (Windows), or replacing is not allowed.
+    InUse,
     Offline,
-    /// The file changed on disk since it was read.
+    /// The file changed on disk since it was read, or since the index saw it (the editor was filled from the index).
     Changed,
     XmpTooLarge,
     ExtendedXmp,
@@ -306,6 +342,7 @@ impl EditError {
             EditError::NotJpeg => "edit.err.not_jpeg",
             EditError::NotFound => "edit.err.not_found",
             EditError::ReadOnly => "edit.err.read_only",
+            EditError::InUse => "edit.err.in_use",
             EditError::Offline => "edit.err.offline",
             EditError::Changed => "edit.err.changed",
             EditError::XmpTooLarge => "edit.err.xmp_too_large",
@@ -323,6 +360,7 @@ impl std::fmt::Display for EditError {
             EditError::NotJpeg => write!(f, "not a JPEG file"),
             EditError::NotFound => write!(f, "file not found"),
             EditError::ReadOnly => write!(f, "file is read-only"),
+            EditError::InUse => write!(f, "file is in use by another program"),
             EditError::Offline => write!(f, "folder is offline"),
             EditError::Changed => write!(f, "file changed on disk"),
             EditError::XmpTooLarge => write!(f, "XMP packet too large"),
@@ -948,6 +986,129 @@ mod tests {
             let e = edit(&[(TextField::Description, Some(&long))], vec![]);
             let out = edit_jpeg_bytes(&data, &e).unwrap();
             assert!(String::from_utf8_lossy(&out).contains(&long), "stored in full");
+        }
+
+        /// A multi-picture file: Exif, an MPF segment pointing at a second image after the first one's EOI, XMP after
+        /// the MPF segment. Returns the file and the second image.
+        fn mpf_file(xmp: &str) -> (Vec<u8>, Vec<u8>) {
+            let plain = jpeg(None, None, None, 100);
+            let second = jpeg(None, None, None, 30);
+            let tables = plain.windows(2).position(|w| w == [0xFF, 0xDB]).unwrap();
+            let exif_seg = segment(0xE1, &[b"Exif\0\0".as_slice(), &exif()].concat());
+            let xmp_seg = segment(0xE1, &[XMP_SIG, xmp.as_bytes()].concat());
+            // MPF payload: signature, a big-endian TIFF header, then the offset of the second image (from the TIFF header)
+            let mpf_len = 2 + 2 + 4 + 8 + 4;
+            let mp_header = 2 + exif_seg.len() + 4 + 4;
+            let second_at = 2 + exif_seg.len() + mpf_len + xmp_seg.len() + (plain.len() - tables);
+            let mut mpf = b"MPF\0MM\0\x2a\0\0\0\x08".to_vec();
+            mpf.extend(((second_at - mp_header) as u32).to_be_bytes());
+            let mut data = vec![0xFF, 0xD8];
+            data.extend(&exif_seg);
+            data.extend(segment(0xE2, &mpf));
+            data.extend(&xmp_seg);
+            data.extend(&plain[tables..]);
+            assert_eq!(data.len(), second_at);
+            data.extend(&second);
+            (data, second)
+        }
+
+        /// The second image of a multi-picture file, found through the MPF offset.
+        fn second_image(data: &[u8]) -> &[u8] {
+            let mpf = data.windows(4).position(|w| w == b"MPF\0").unwrap();
+            let mp_header = mpf + 4;
+            let at = u32::from_be_bytes(data[mp_header + 8..mp_header + 12].try_into().unwrap()) as usize;
+            &data[mp_header + at..]
+        }
+
+        #[test]
+        fn mpf_offsets_still_point_at_the_second_image() {
+            let (data, second) = mpf_file(&xmp_packet("<photoshop:City>Alt</photoshop:City>"));
+            assert_eq!(second_image(&data), second);
+            let mpf_at = |d: &[u8]| d.windows(4).position(|w| w == b"MPF\0").unwrap();
+            let long = "Fest ".repeat(1000);
+            for e in [
+                // the XMP grows beyond its padding
+                edit(&[(TextField::Event, Some(&long))], vec![]),
+                // an IIM field: a new APP13 too
+                edit(&[(TextField::City, Some("Mailand"))], vec![]),
+            ] {
+                let out = edit_jpeg_bytes(&data, &e).unwrap();
+                assert_ne!(out.len(), data.len());
+                assert_eq!(second_image(&out), second, "{e:?}");
+                // from the MPF segment to the end nothing changes in size
+                assert_eq!(out.len() - mpf_at(&out), data.len() - mpf_at(&data));
+                assert_eq!(&out[out.len() - second.len()..], second);
+                let after = extract_jpeg_bytes(&out).unwrap();
+                let city = if e.texts[0].0 == TextField::City {
+                    "Mailand"
+                } else {
+                    "Alt"
+                };
+                assert_eq!(xmp(&after, "photoshop:City"), [city], "one XMP packet");
+            }
+        }
+
+        #[test]
+        fn removing_from_a_file_without_xmp_creates_no_packet() {
+            let iim = iptc_iim(&[(2, 90, b"Rom"), (2, 25, b"a")]);
+            let data = jpeg(Some(&exif()), Some(&photoshop_irb(&iim, Some(digest(&iim)))), None, 100);
+            let e = edit(
+                &[(TextField::City, None)],
+                vec![(
+                    ListField::Keywords,
+                    ListEdit::Change {
+                        add: vec![],
+                        remove: strings(&["a"]),
+                    },
+                )],
+            );
+            let out = edit_jpeg_bytes(&data, &e).unwrap();
+            assert!(!has_marker(&out, APP1, XMP_SIG), "no empty XMP packet");
+            let after = extract_jpeg_bytes(&out).unwrap();
+            assert_eq!(after.meta.city, None);
+            assert!(after.keywords.is_empty());
+        }
+
+        #[test]
+        fn removing_adds_no_namespace_declarations() {
+            let x = xmp_packet("<photoshop:City>Rom</photoshop:City><photoshop:Credit>c</photoshop:Credit>");
+            let data = jpeg(None, None, Some(&x), 100);
+            let e = edit(
+                &[(TextField::City, None), (TextField::Title, None)],
+                vec![(ListField::Persons, ListEdit::Replace(vec![]))],
+            );
+            // only the city is there to remove: title and persons are absent already
+            let out = edit_jpeg_bytes(&data, &e).unwrap();
+            let count = |d: &[u8]| String::from_utf8_lossy(d).matches("xmlns:").count();
+            assert_eq!(count(&out), count(&data));
+            assert_eq!(extract_jpeg_bytes(&out).unwrap().meta.city, None);
+        }
+
+        #[test]
+        fn an_edit_that_changes_nothing_is_none() {
+            let iim = iptc_iim(&[(2, 90, b"Rom"), (2, 25, b"a"), (2, 25, b"b")]);
+            let data = jpeg(Some(&exif()), Some(&photoshop_irb(&iim, None)), None, 100);
+            for e in [
+                edit(&[(TextField::City, Some(" Rom "))], vec![]),
+                edit(&[(TextField::Credit, None)], vec![]),
+                edit(
+                    &[],
+                    vec![(
+                        ListField::Keywords,
+                        ListEdit::Change {
+                            add: strings(&["a"]),
+                            remove: strings(&["x"]),
+                        },
+                    )],
+                ),
+                edit(&[], vec![(ListField::Persons, ListEdit::Replace(vec![]))]),
+                Edit::default(),
+            ] {
+                assert_eq!(edit_jpeg(&data, &e), Ok(None), "{e:?}");
+                assert_eq!(edit_jpeg_bytes(&data, &e).unwrap(), data);
+            }
+            let e = edit(&[(TextField::City, Some("Mailand"))], vec![]);
+            assert!(edit_jpeg(&data, &e).unwrap().is_some());
         }
 
         #[test]

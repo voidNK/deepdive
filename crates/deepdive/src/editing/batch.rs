@@ -61,6 +61,8 @@ pub struct Summary {
     pub changed: usize,
     /// Files written but not read back: the next index run updates them.
     pub not_reread: usize,
+    /// Files the edit changed nothing in (e.g. a keyword to remove they do not have): not written.
+    pub unchanged: usize,
     /// Files not written: not JPEG, folder offline, or not reached after a cancel.
     pub skipped: usize,
     /// Files that could not be written: name and reason.
@@ -296,7 +298,10 @@ impl BatchEditor {
 
     /// Files done and files to write in all (for "k of N").
     pub fn progress(&self) -> (usize, usize) {
-        (self.summary.changed + self.summary.failed.len(), self.writable())
+        (
+            self.summary.changed + self.summary.unchanged + self.summary.failed.len(),
+            self.writable(),
+        )
     }
 
     /// The next file to write, once the one before is done.
@@ -337,13 +342,14 @@ impl BatchEditor {
     }
 
     /// The file being written is done. Returns whether the answer was for it.
-    pub fn written(&mut self, id: FileId, result: &Result<Box<Written>, EditError>) -> bool {
+    pub fn written(&mut self, id: FileId, result: &Result<Option<Box<Written>>, EditError>) -> bool {
         let Some(run) = self.run.as_mut().filter(|r| r.waiting == Some(id)) else {
             return false;
         };
         run.waiting = None;
         match result {
-            Ok(_) => self.summary.changed += 1,
+            Ok(Some(_)) => self.summary.changed += 1,
+            Ok(None) => self.summary.unchanged += 1,
             Err(EditError::WrittenNotReread(_)) => {
                 self.summary.changed += 1;
                 self.summary.not_reread += 1;
@@ -382,12 +388,12 @@ mod tests {
         )
     }
 
-    fn ok() -> Result<Box<Written>, EditError> {
-        Ok(Box::new(Written {
+    fn ok() -> Result<Option<Box<Written>>, EditError> {
+        Ok(Some(Box::new(Written {
             size: 1,
             mtime: 1,
             extracted: Default::default(),
-        }))
+        })))
     }
 
     #[test]
@@ -481,10 +487,28 @@ mod tests {
             Summary {
                 changed: 2,
                 not_reread: 1,
+                unchanged: 0,
                 skipped: 2,
                 failed: vec![("f3.jpg".into(), EditError::ReadOnly)],
             }
         );
+    }
+
+    #[test]
+    fn files_the_edit_changes_nothing_in_count_as_unchanged() {
+        let mut b = batch();
+        *b.remove_mut(ListField::Keywords).unwrap() = "Rom".into();
+        b.confirm();
+        b.start();
+        assert!(matches!(b.next_job(), Next::Write { id: 1, .. }));
+        assert!(b.written(1, &Ok(None)));
+        assert!(matches!(b.next_job(), Next::Write { id: 3, .. }));
+        assert!(b.written(3, &ok()));
+        assert!(matches!(b.next_job(), Next::Write { id: 5, .. }));
+        assert!(b.written(5, &Ok(None)));
+        assert_eq!(b.progress(), (3, 3));
+        assert_eq!(b.next_job(), Next::Finished);
+        assert_eq!((b.summary.changed, b.summary.unchanged, b.summary.skipped), (1, 2, 2));
     }
 
     #[test]

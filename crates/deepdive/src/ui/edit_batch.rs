@@ -198,13 +198,19 @@ fn running_view(ui: &mut Ui, cat: &Catalog, batch: &mut BatchEditor) {
     });
 }
 
-/// "k changed, s skipped, f failed", the files that failed and why, and Close.
+/// "k changed, u unchanged, s skipped, f failed", the files that failed and why, and Close.
 fn finished(ui: &mut Ui, cat: &Catalog, batch: &BatchEditor, max_height: f32) -> Option<Action> {
     let s = &batch.summary;
-    let (changed, skipped, failed) = (s.changed.to_string(), s.skipped.to_string(), s.failed.len().to_string());
+    let (changed, unchanged) = (s.changed.to_string(), s.unchanged.to_string());
+    let (skipped, failed) = (s.skipped.to_string(), s.failed.len().to_string());
     let text = cat.trf(
         "edit.summary",
-        &[("changed", &changed), ("skipped", &skipped), ("failed", &failed)],
+        &[
+            ("changed", &changed),
+            ("unchanged", &unchanged),
+            ("skipped", &skipped),
+            ("failed", &failed),
+        ],
     );
     ui.add(Label::new(RichText::new(text).strong()).wrap());
     if s.not_reread > 0 {

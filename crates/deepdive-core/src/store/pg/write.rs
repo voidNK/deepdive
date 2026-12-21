@@ -269,29 +269,32 @@ fn is_content_error(e: &anyhow::Error) -> bool {
         .is_some_and(|c| matches!(&c.code()[..2], "22" | "23" | "54"))
 }
 
+/// A result to save: id, the size and mtime the row must still have (`None`: any), what extraction found.
+pub(super) type ToSave<'a> = (FileId, Option<(u64, i64)>, &'a ExtractResult);
+
 /// Saves the batch in one transaction. If PostgreSQL rejects the content, every file is saved in its own
 /// transaction instead and a file that is rejected on its own gets a per-file error (`store: ...`), so one bad file
-/// never stops the run.
-pub(super) fn save_extracted(store: &PgStore, results: &[(FileId, ExtractResult)]) -> Result<()> {
+/// never stops the run. A result with a stamp only takes effect while its row still has that size and mtime.
+pub(super) fn save_extracted(store: &PgStore, results: &[ToSave<'_>]) -> Result<()> {
     // If an id occurs more than once the last result wins (as when applied one by one).
-    let mut last: HashMap<FileId, &ExtractResult> = HashMap::new();
-    for (id, r) in results {
-        last.insert(*id, r);
+    let mut last: HashMap<FileId, ToSave<'_>> = HashMap::new();
+    for r in results {
+        last.insert(r.0, *r);
     }
     let mut seen = BTreeSet::new();
-    let unique: Vec<(FileId, &ExtractResult)> = results
+    let unique: Vec<ToSave<'_>> = results
         .iter()
-        .filter(|(id, _)| seen.insert(*id))
-        .map(|(id, _)| (*id, last[id]))
+        .filter(|(id, ..)| seen.insert(*id))
+        .map(|(id, ..)| last[id])
         .collect();
     match save_batch(store, &unique) {
         Err(e) if is_content_error(&e) && unique.len() > 1 => {} // find the culprit file by file
-        Err(e) if is_content_error(&e) => return mark_store_error(store, unique[0].0, &e),
+        Err(e) if is_content_error(&e) => return mark_store_error(store, unique[0], &e),
         other => return other,
     }
     for item in &unique {
         match save_batch(store, std::slice::from_ref(item)) {
-            Err(e) if is_content_error(&e) => mark_store_error(store, item.0, &e)?,
+            Err(e) if is_content_error(&e) => mark_store_error(store, *item, &e)?,
             other => other?,
         }
     }
@@ -327,34 +330,27 @@ pub(super) fn save_edited(store: &PgStore, id: FileId, size: u64, mtime: i64, ex
 }
 
 /// Stores `e` as the error of file `id` (metadata state ERROR, so it is not retried before the next extractor
-/// version).
-fn mark_store_error(store: &PgStore, id: FileId, e: &anyhow::Error) -> Result<()> {
+/// version), unless the row no longer has the size and mtime of the result.
+fn mark_store_error(store: &PgStore, item: ToSave<'_>, e: &anyhow::Error) -> Result<()> {
+    let (id, stamp, _) = item;
     let msg = format!("{STORE_ERROR_PREFIX}{e:#}").replace('\0', "");
+    let (any, size, mtime) = match stamp {
+        Some((s, m)) => (false, s as i64, m),
+        None => (true, 0, 0),
+    };
     store.with_tx(|tx| {
         tx.execute(
             "UPDATE file SET meta_state = $1, meta_version = $2, error = $3, \
-             indexed_at = extract(epoch from now())::int8 WHERE id = $4",
-            &[&META_ERROR, &EXTRACTOR_VERSION, &msg, &id],
+             indexed_at = extract(epoch from now())::int8 WHERE id = $4 AND ($5 OR (size = $6 AND mtime = $7))",
+            &[&META_ERROR, &EXTRACTOR_VERSION, &msg, &id, &any, &size, &mtime],
         )?;
         Ok(())
     })
 }
 
 /// One transaction for `results` (ids unique).
-fn save_batch(store: &PgStore, results: &[(FileId, &ExtractResult)]) -> Result<()> {
-    let mut ok: Vec<(FileId, &Extracted)> = Vec::new();
-    let (mut err_ids, mut err_msgs): (Vec<FileId>, Vec<String>) = (Vec::new(), Vec::new());
-    for (id, r) in results {
-        match r {
-            Ok(e) => ok.push((*id, e)),
-            Err(m) => {
-                err_ids.push(*id);
-                // PostgreSQL text cannot hold NUL; the message is our own text, so just drop them.
-                err_msgs.push(m.replace('\0', ""));
-            }
-        }
-    }
-    let mut all_ids: Vec<FileId> = results.iter().map(|(id, _)| *id).collect();
+fn save_batch(store: &PgStore, results: &[ToSave<'_>]) -> Result<()> {
+    let mut all_ids: Vec<FileId> = results.iter().map(|(id, ..)| *id).collect();
     all_ids.sort_unstable();
     store.with_tx(|tx| {
         // Row locks first, in id order: concurrent writers (another indexer, the thumbnail phase) then always lock
@@ -362,10 +358,29 @@ fn save_batch(store: &PgStore, results: &[(FileId, &ExtractResult)]) -> Result<(
         // only rows whose thumbnail is still to be made get (or lose) the embedded preview — a finished thumbnail
         // or placeholder of an unchanged file survives a re-extraction (changed files are PENDING already).
         let rows = tx.query(
-            "SELECT id, indexed_at <> 0, thumb_state = $2 FROM file WHERE id = ANY($1) ORDER BY id FOR UPDATE",
+            "SELECT id, indexed_at <> 0, thumb_state = $2, size, mtime FROM file WHERE id = ANY($1) ORDER BY id \
+             FOR UPDATE",
             &[&all_ids, &THUMB_PENDING],
         )?;
-        let existing: BTreeSet<FileId> = rows.iter().map(|r| r.get(0)).collect(); // vanished files drop out
+        // vanished files drop out, and so do files changed since they were read (an edit saved meanwhile)
+        let stamps: HashMap<FileId, (u64, i64)> = rows
+            .iter()
+            .map(|r| (r.get(0), (r.get::<_, i64>(3) as u64, r.get(4))))
+            .collect();
+        let valid =
+            |id: &FileId, stamp: &Option<(u64, i64)>| stamps.get(id).is_some_and(|now| stamp.is_none_or(|s| s == *now));
+        let mut ok: Vec<(FileId, &Extracted)> = Vec::new();
+        let (mut err_ids, mut err_msgs): (Vec<FileId>, Vec<String>) = (Vec::new(), Vec::new());
+        for (id, _, r) in results.iter().filter(|(id, stamp, _)| valid(id, stamp)) {
+            match r {
+                Ok(e) => ok.push((*id, e)),
+                Err(m) => {
+                    err_ids.push(*id);
+                    // PostgreSQL text cannot hold NUL; the message is our own text, so just drop them.
+                    err_msgs.push(m.replace('\0', ""));
+                }
+            }
+        }
         let previous: Vec<FileId> = rows.iter().filter(|r| r.get(1)).map(|r| r.get(0)).collect();
         let thumb_pending: BTreeSet<FileId> = rows.iter().filter(|r| r.get(2)).map(|r| r.get(0)).collect();
         if !err_ids.is_empty() {
@@ -376,7 +391,6 @@ fn save_batch(store: &PgStore, results: &[(FileId, &ExtractResult)]) -> Result<(
                 &[&META_ERROR, &EXTRACTOR_VERSION, &err_ids, &err_msgs],
             )?;
         }
-        let ok: Vec<(FileId, &Extracted)> = ok.iter().copied().filter(|(id, _)| existing.contains(id)).collect();
         if ok.is_empty() {
             return Ok(());
         }

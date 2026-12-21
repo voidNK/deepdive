@@ -9,7 +9,7 @@ use crate::model::{FileId, Mark, MediaMeta, RawTag, RootId, TagNs, Thumb, ThumbS
 use crate::query::sql::{PgDialect, SqlValue, compile_map_clusters, compile_where};
 use crate::query::{Facet, Hit, HitRef, MapCluster, MapRequest, Page, Query, SearchPage, SortField};
 use crate::store::{
-    FileDetail, IndexStats, META_COLS, META_PENDING, PendingThumb, THUMB_PENDING, file_stats_sql, kind_from,
+    FileDetail, IndexStats, META_COLS, META_DONE, META_PENDING, PendingThumb, THUMB_PENDING, file_stats_sql, kind_from,
 };
 
 type Param = Box<dyn ToSql + Sync>;
@@ -158,7 +158,8 @@ pub(super) fn thumbnail(store: &PgStore, id: FileId) -> Result<Option<Thumb>> {
 pub(super) fn file_detail(store: &PgStore, id: FileId) -> Result<FileDetail> {
     let mut c = store.conn()?;
     let cols = META_COLS.join(", ");
-    let sql = format!("SELECT root_id, rel_path, name, kind, size, mtime, error, {cols} FROM file WHERE id = $1");
+    let sql =
+        format!("SELECT root_id, rel_path, name, kind, size, mtime, error, meta_state, {cols} FROM file WHERE id = $1");
     let r = c
         .query_opt(&sql, &[&id])?
         .ok_or_else(|| anyhow!("file {id} not found"))?;
@@ -191,7 +192,8 @@ pub(super) fn file_detail(store: &PgStore, id: FileId) -> Result<FileDetail> {
         size: r.get::<_, i64>(4) as u64,
         mtime: r.get(5),
         error: r.get(6),
-        meta: meta_from_row(&r, 7),
+        extracted: r.get::<_, i64>(7) == META_DONE,
+        meta: meta_from_row(&r, 8),
         keywords,
         persons,
         categories,

@@ -98,6 +98,8 @@ macro_rules! contract_test_list {
                 fulltext_finds_the_new_iptc_text,
                 save_extracted_roundtrip,
                 save_edited_keeps_thumb_and_mark,
+                stale_extraction_does_not_overwrite_an_edit,
+                file_detail_says_whether_the_metadata_was_read,
                 save_error_sets_state_and_message,
                 nul_text_in_one_file_does_not_block_the_batch,
                 offline_roots_excluded_from_pending,
@@ -964,6 +966,60 @@ pub(crate) mod store_cases {
         assert!(d.persons.is_empty());
         assert_eq!(d.meta.make, None);
         assert_eq!(count(h, "SELECT COUNT(*) FROM thumbnail WHERE file_id = ?1", id), 0); // re-extraction without thumb drops the stale one
+    }
+
+    /// The indexer read the old bytes, then the user's edit was saved: the late result of the indexer must not
+    /// overwrite the edited values (the new mtime would keep the next scan from healing it).
+    pub(crate) fn stale_extraction_does_not_overwrite_an_edit(h: &dyn Harness) {
+        let s = h.store();
+        let (r, _d) = root(h);
+        s.upsert_scanned(r, &[sf("a.jpg", 1), sf("b.jpg", 2)]).unwrap();
+        let pending = s.pending_meta(10, None).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|p| p.mtime == 100) && pending[0].size != pending[1].size);
+        let (a, b) = (id_of(s, r, "a.jpg"), id_of(s, r, "b.jpg"));
+        let stamp = |id| {
+            let p = pending.iter().find(|p| p.id == id).unwrap();
+            (p.size, p.mtime)
+        };
+        let mut edited = Extracted::default();
+        edited.meta.city = Some("Neu".into());
+        edited.keywords = vec!["neu".into()];
+        s.save_edited(a, 4242, 777, &edited).unwrap();
+        let mut old = Extracted::default();
+        old.meta.city = Some("Alt".into());
+        old.keywords = vec!["alt".into()];
+        let (sa, sb) = (stamp(a), stamp(b));
+        s.save_extracted_if_unchanged(&[(a, sa.0, sa.1, Ok(old.clone())), (b, sb.0, sb.1, Ok(old.clone()))])
+            .unwrap();
+        let d = s.file_detail(a).unwrap();
+        assert_eq!(d.meta.city.as_deref(), Some("Neu"), "the edit stays");
+        assert_eq!(d.keywords, vec!["neu"]);
+        assert_eq!((d.size, d.mtime), (4242, 777));
+        assert!(d.extracted);
+        let d = s.file_detail(b).unwrap();
+        assert_eq!(d.meta.city.as_deref(), Some("Alt"), "an unchanged row takes the result");
+        assert!(d.extracted);
+        // a late error neither
+        s.save_extracted_if_unchanged(&[(a, sa.0, sa.1, Err("kaputt".into()))])
+            .unwrap();
+        let d = s.file_detail(a).unwrap();
+        assert_eq!((d.error, d.meta.city.as_deref()), (None, Some("Neu")));
+        // the plain save (no stamp) still writes
+        s.save_extracted(&[(a, Ok(old))]).unwrap();
+        assert_eq!(s.file_detail(a).unwrap().meta.city.as_deref(), Some("Alt"));
+    }
+
+    pub(crate) fn file_detail_says_whether_the_metadata_was_read(h: &dyn Harness) {
+        let s = h.store();
+        let (r, _d) = root(h);
+        s.upsert_scanned(r, &[sf("a.jpg", 1)]).unwrap();
+        let id = id_of(s, r, "a.jpg");
+        assert!(!s.file_detail(id).unwrap().extracted, "pending");
+        s.save_extracted(&[(id, Err("kaputt".into()))]).unwrap();
+        assert!(!s.file_detail(id).unwrap().extracted, "failed");
+        s.save_extracted(&[(id, Ok(Extracted::default()))]).unwrap();
+        assert!(s.file_detail(id).unwrap().extracted);
     }
 
     pub(crate) fn save_edited_keeps_thumb_and_mark(h: &dyn Harness) {

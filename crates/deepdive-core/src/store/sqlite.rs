@@ -15,8 +15,9 @@ pub use super::schema::SCHEMA_VERSION;
 use super::schema::{Dialect, MIGRATIONS, SQLITE_FTS, ddl, plan_migrations};
 use super::{
     FileDetail, FolderAdded, FolderPlan, IndexStats, LOCK_TIMEOUT_SECS, META_COLS, META_DONE, META_ERROR, META_PENDING,
-    PendingFile, PendingThumb, ScannedFile, Store, THUMB_DONE, THUMB_NONE, THUMB_PENDING, ThumbResult, disk_spellings,
-    file_stats_sql, kind_from, merged_sub, plan_add_folder, rel_under, root_label, status_from, status_str,
+    PendingFile, PendingThumb, ScannedFile, StampedResult, Store, THUMB_DONE, THUMB_NONE, THUMB_PENDING, ThumbResult,
+    disk_spellings, file_stats_sql, kind_from, merged_sub, plan_add_folder, rel_under, root_label, status_from,
+    status_str,
     transfer::{Cell, ColType, Row, TableSpec, column_list, select_sql},
 };
 use super::{SubFolder, sort_subfolders, subfolder_prefix};
@@ -527,6 +528,82 @@ fn sqlite_order(q: &Query) -> String {
     format!("ORDER BY ({col} IS NULL), {col} {dir}, f.id")
 }
 
+impl SqliteStore {
+    /// `save_extracted` and `save_extracted_if_unchanged`: a result with a stamp (size, mtime) only takes effect
+    /// while the row still has them.
+    fn save_results<'a>(
+        &self,
+        results: impl Iterator<Item = (FileId, Option<(u64, i64)>, &'a std::result::Result<Extracted, String>)>,
+    ) -> Result<()> {
+        let set_cols = META_COLS
+            .iter()
+            .map(|c| format!("{c} = ?"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let update_sql = format!(
+            "UPDATE file SET {set_cols}, meta_state = ?, meta_version = ?, error = NULL, indexed_at = ? \
+             WHERE id = ?"
+        );
+        let now = now_secs();
+        let results: Vec<_> = results.collect();
+        self.with_tx(|tx| {
+            for &(id, stamp, res) in &results {
+                let Some((indexed_at, thumb_state, size, mtime)) = tx
+                    .prepare_cached("SELECT indexed_at, thumb_state, size, mtime FROM file WHERE id = ?1")?
+                    .query_row([id], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)? as u64,
+                            r.get::<_, i64>(3)?,
+                        ))
+                    })
+                    .optional()?
+                else {
+                    continue; // file vanished meanwhile
+                };
+                if stamp.is_some_and(|s| s != (size, mtime)) {
+                    continue; // changed since it was read (edited, or found changed again by a scan)
+                }
+                let e = match res {
+                    Err(msg) => {
+                        tx.prepare_cached(
+                            "UPDATE file SET meta_state = ?1, meta_version = ?2, error = ?3, indexed_at = ?4 \
+                             WHERE id = ?5",
+                        )?
+                        .execute(params![META_ERROR, EXTRACTOR_VERSION, msg, now, id])?;
+                        continue;
+                    }
+                    Ok(e) => e,
+                };
+                // Only a file whose thumbnail is still to be made gets the embedded preview (a quick first look; the
+                // thumbnail phase still makes the real one). A finished thumbnail or placeholder of an unchanged file
+                // survives a re-extraction (newer extractor, I/O retry); changed files are PENDING already.
+                let thumb_pending = thumb_state == THUMB_PENDING;
+                let mut vals = meta_values(&e.meta);
+                vals.extend_from_slice(&[&META_DONE, &EXTRACTOR_VERSION, &now, &id]);
+                tx.prepare_cached(&update_sql)?.execute(vals.as_slice())?;
+                if indexed_at != 0 {
+                    delete_details(tx, id)?;
+                }
+                if thumb_pending {
+                    tx.prepare_cached("DELETE FROM thumbnail WHERE file_id = ?1")?
+                        .execute([id])?;
+                }
+                insert_details(tx, id, e)?;
+                if let Some(jpeg) = e.thumb.as_ref().filter(|_| thumb_pending) {
+                    let (w, h) = jpeg_dimensions(jpeg).unwrap_or((0, 0));
+                    tx.prepare_cached(
+                        "INSERT INTO thumbnail (file_id, jpeg, width, height, source) VALUES (?1, ?2, ?3, ?4, 'embedded')",
+                    )?
+                    .execute(params![id, jpeg, w, h])?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 impl Store for SqliteStore {
     fn create_space(&self, name: &str) -> Result<SpaceId> {
         self.with_tx(|tx| {
@@ -874,8 +951,8 @@ impl Store for SqliteStore {
         };
         let c = lock(&self.reader)?;
         let mut st = c.prepare(&format!(
-            "SELECT f.id, f.root_id, r.path, f.rel_path, f.kind FROM file f JOIN root r ON r.id = f.root_id \
-             WHERE f.meta_state = ?1{root_filter} ORDER BY f.id LIMIT ?2"
+            "SELECT f.id, f.root_id, r.path, f.rel_path, f.kind, f.size, f.mtime FROM file f \
+             JOIN root r ON r.id = f.root_id WHERE f.meta_state = ?1{root_filter} ORDER BY f.id LIMIT ?2"
         ))?;
         let rows = st.query_map(params_from_iter(vals), |r| {
             Ok(PendingFile {
@@ -884,68 +961,23 @@ impl Store for SqliteStore {
                 root_path: r.get(2)?,
                 rel_path: r.get(3)?,
                 kind: kind_from(&r.get::<_, String>(4)?),
+                size: r.get::<_, i64>(5)? as u64,
+                mtime: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn save_extracted(&self, results: &[(FileId, std::result::Result<Extracted, String>)]) -> Result<()> {
-        let set_cols = META_COLS
-            .iter()
-            .map(|c| format!("{c} = ?"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let update_sql = format!(
-            "UPDATE file SET {set_cols}, meta_state = ?, meta_version = ?, error = NULL, indexed_at = ? \
-             WHERE id = ?"
-        );
-        let now = now_secs();
-        self.with_tx(|tx| {
-            for (id, res) in results {
-                let id = *id;
-                let e = match res {
-                    Err(msg) => {
-                        tx.prepare_cached(
-                            "UPDATE file SET meta_state = ?1, meta_version = ?2, error = ?3, indexed_at = ?4 \
-                             WHERE id = ?5",
-                        )?
-                        .execute(params![META_ERROR, EXTRACTOR_VERSION, msg, now, id])?;
-                        continue;
-                    }
-                    Ok(e) => e,
-                };
-                let Some((indexed_at, thumb_state)) = tx
-                    .prepare_cached("SELECT indexed_at, thumb_state FROM file WHERE id = ?1")?
-                    .query_row([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
-                    .optional()?
-                else {
-                    continue; // file vanished meanwhile
-                };
-                // Only a file whose thumbnail is still to be made gets the embedded preview (a quick first look; the
-                // thumbnail phase still makes the real one). A finished thumbnail or placeholder of an unchanged file
-                // survives a re-extraction (newer extractor, I/O retry); changed files are PENDING already.
-                let thumb_pending = thumb_state == THUMB_PENDING;
-                let mut vals = meta_values(&e.meta);
-                vals.extend_from_slice(&[&META_DONE, &EXTRACTOR_VERSION, &now, &id]);
-                tx.prepare_cached(&update_sql)?.execute(vals.as_slice())?;
-                if indexed_at != 0 {
-                    delete_details(tx, id)?;
-                }
-                if thumb_pending {
-                    tx.prepare_cached("DELETE FROM thumbnail WHERE file_id = ?1")?
-                        .execute([id])?;
-                }
-                insert_details(tx, id, e)?;
-                if let Some(jpeg) = e.thumb.as_ref().filter(|_| thumb_pending) {
-                    let (w, h) = jpeg_dimensions(jpeg).unwrap_or((0, 0));
-                    tx.prepare_cached(
-                        "INSERT INTO thumbnail (file_id, jpeg, width, height, source) VALUES (?1, ?2, ?3, ?4, 'embedded')",
-                    )?
-                    .execute(params![id, jpeg, w, h])?;
-                }
-            }
-            Ok(())
-        })
+        self.save_results(results.iter().map(|(id, r)| (*id, None, r)))
+    }
+
+    fn save_extracted_if_unchanged(&self, results: &[StampedResult]) -> Result<()> {
+        self.save_results(
+            results
+                .iter()
+                .map(|(id, size, mtime, r)| (*id, Some((*size, *mtime)), r)),
+        )
     }
 
     fn save_edited(&self, id: FileId, size: u64, mtime: i64, ex: &Extracted) -> Result<()> {
@@ -1140,7 +1172,9 @@ impl Store for SqliteStore {
     fn file_detail(&self, id: FileId) -> Result<FileDetail> {
         let c = lock(&self.reader)?;
         let cols = META_COLS.join(", ");
-        let sql = format!("SELECT root_id, rel_path, name, kind, size, mtime, error, {cols} FROM file WHERE id = ?1");
+        let sql = format!(
+            "SELECT root_id, rel_path, name, kind, size, mtime, error, meta_state, {cols} FROM file WHERE id = ?1"
+        );
         let mut d = c
             .query_row(&sql, [id], |r| {
                 Ok(FileDetail {
@@ -1152,7 +1186,8 @@ impl Store for SqliteStore {
                     size: r.get::<_, i64>(4)? as u64,
                     mtime: r.get(5)?,
                     error: r.get(6)?,
-                    meta: meta_from_row(r, 7)?,
+                    extracted: r.get::<_, i64>(7)? == META_DONE,
+                    meta: meta_from_row(r, 8)?,
                     keywords: Vec::new(),
                     persons: Vec::new(),
                     categories: Vec::new(),
