@@ -93,6 +93,7 @@ macro_rules! contract_test_list {
                 new_iptc_fields_roundtrip_and_are_overwritten,
                 search_filters_by_every_iptc_text_field,
                 search_filters_by_urgency_and_iptc_date,
+                iptc_date_range_treats_partial_dates_as_first_day,
                 fulltext_finds_the_new_iptc_text,
                 save_extracted_roundtrip,
                 save_error_sets_state_and_message,
@@ -763,6 +764,40 @@ pub(crate) mod store_cases {
             vec!["u2.jpg", "u5.jpg", "u8.jpg"]
         );
         assert!(names_of(s, &range(Some(d(2025, 1, 1)), None)).is_empty());
+    }
+
+    pub(crate) fn iptc_date_range_treats_partial_dates_as_first_day(h: &dyn Harness) {
+        use crate::query::Query;
+        let d = |y, m, dd| chrono::NaiveDate::from_ymd_opt(y, m, dd).unwrap();
+        let s = h.store();
+        let (r, _d) = root(h);
+        let files = [
+            ("y.jpg", "2024"),
+            ("m.jpg", "2024-03"),
+            ("f.jpg", "2024-03-05T10:00:00+02:00"),
+        ];
+        s.upsert_scanned(r, &files.map(|f| sf(f.0, 1))).unwrap();
+        for (name, created) in files {
+            let mut e = Extracted::default();
+            e.meta.iptc_created = Some(created.into());
+            s.save_extracted(&[(id_of(s, r, name), Ok(e))]).unwrap();
+        }
+        let range = |from, to| Query {
+            iptc_created_from: from,
+            iptc_created_to: to,
+            ..Default::default()
+        };
+        let all = vec!["f.jpg", "m.jpg", "y.jpg"];
+        assert_eq!(names_of(s, &range(Some(d(2024, 1, 1)), None)), all);
+        assert_eq!(names_of(s, &range(None, Some(d(2024, 12, 31)))), all);
+        assert!(names_of(s, &range(None, Some(d(2023, 12, 31)))).is_empty());
+        assert_eq!(names_of(s, &range(Some(d(2024, 3, 1)), None)), vec!["f.jpg", "m.jpg"]);
+        assert_eq!(names_of(s, &range(Some(d(2024, 3, 2)), None)), vec!["f.jpg"]);
+        assert_eq!(names_of(s, &range(None, Some(d(2024, 2, 29)))), vec!["y.jpg"]);
+        assert_eq!(
+            names_of(s, &range(Some(d(2024, 3, 1)), Some(d(2024, 3, 1)))),
+            vec!["m.jpg"]
+        );
     }
 
     pub(crate) fn fulltext_finds_the_new_iptc_text(h: &dyn Harness) {

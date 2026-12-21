@@ -64,6 +64,19 @@ pub fn detail_has_cjk(d: &deepdive_core::store::FileDetail) -> bool {
         &m.region,
         &m.country,
         &m.event,
+        &m.description_writer,
+        &m.usage_terms,
+        &m.copyright_owner,
+        &m.creator_contact,
+        &m.genre,
+        &m.scene_codes,
+        &m.subject_codes,
+        &m.organisations,
+        &m.location_shown,
+        &m.location_created,
+        &m.digital_source_type,
+        &m.model_release,
+        &m.property_release,
     ];
     [&d.name, &d.rel_path].into_iter().any(|s| contains_cjk(s))
         || meta.into_iter().flatten().any(|s| contains_cjk(s))
@@ -91,6 +104,40 @@ mod tests {
         assert!(contains_cjk("東京"));
         assert!(contains_cjk("ひらがな"));
         assert!(!contains_cjk("Müller"));
+    }
+
+    fn detail_with(meta: deepdive_core::model::MediaMeta) -> deepdive_core::store::FileDetail {
+        deepdive_core::store::FileDetail {
+            id: 1,
+            root_id: 1,
+            rel_path: "a.jpg".into(),
+            name: "a.jpg".into(),
+            kind: deepdive_core::model::FileKind::Image,
+            size: 1,
+            mtime: 0,
+            meta,
+            keywords: vec![],
+            persons: vec![],
+            categories: vec![],
+            tags: vec![],
+            error: None,
+        }
+    }
+
+    #[test]
+    fn detail_has_cjk_looks_at_the_new_iptc_fields() {
+        use deepdive_core::model::MediaMeta;
+        assert!(!detail_has_cjk(&detail_with(MediaMeta::default())));
+        let org = MediaMeta {
+            organisations: Some("東京".into()),
+            ..Default::default()
+        };
+        assert!(detail_has_cjk(&detail_with(org)));
+        let loc = MediaMeta {
+            location_shown: Some("上海".into()),
+            ..Default::default()
+        };
+        assert!(detail_has_cjk(&detail_with(loc)));
     }
 
     #[test]

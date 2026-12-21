@@ -453,14 +453,16 @@ fn compile_conds(q: &Query, b: &mut Builder) {
         let ph = b.p(SqlValue::Int(i64::from(n)));
         b.conds.push(format!("f.urgency BETWEEN 1 AND {ph}"));
     }
-    // `iptc_created` is ISO text (date or date and time), so day bounds compare as text.
+    // `iptc_created` is ISO text (year, month, date or date and time), so day bounds compare as text;
+    // a partial date counts as its first day.
+    let created = "(CASE WHEN LENGTH(f.iptc_created) = 4 THEN f.iptc_created || '-01-01' \n                   WHEN LENGTH(f.iptc_created) = 7 THEN f.iptc_created || '-01' \n                   ELSE f.iptc_created END)";
     if let Some(from) = q.iptc_created_from {
         let ph = b.text(&from.format("%Y-%m-%d").to_string());
-        b.conds.push(format!("f.iptc_created >= {ph}"));
+        b.conds.push(format!("{created} >= {ph}"));
     }
     if let Some(to) = q.iptc_created_to.and_then(|t| t.succ_opt()) {
         let ph = b.text(&to.format("%Y-%m-%d").to_string());
-        b.conds.push(format!("f.iptc_created < {ph}"));
+        b.conds.push(format!("{created} < {ph}"));
     }
     if let Some(r) = q.min_rating {
         let ph = b.p(SqlValue::Int(r as i64));
@@ -528,8 +530,8 @@ mod tests {
         assert!(w.contains("f.usage_terms"), "{w}");
         assert!(w.contains("file_category fc"), "{w}");
         assert!(w.contains("f.urgency BETWEEN 1 AND ?3"), "{w}");
-        assert!(w.contains("f.iptc_created >= ?4"), "{w}");
-        assert!(w.contains("f.iptc_created < ?5"), "{w}");
+        assert!(w.contains(") >= ?4"), "{w}");
+        assert!(w.contains(") < ?5"), "{w}");
         assert_eq!(p[3], SqlValue::Text("2024-03-11".into()));
         assert_eq!(p[4], SqlValue::Text("2024-03-12".into()));
         let (w, _) = compile_where(&q, &PgDialect);
