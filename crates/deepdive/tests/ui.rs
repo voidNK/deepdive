@@ -3382,3 +3382,51 @@ fn space_stars_setting_is_a_choice_that_saves() {
     h.run();
     saved_config(&mut h, tmp.path(), |c| c.space_stars == 3);
 }
+
+// ---- RAW filter and the IPTC fields ----------------------------------------------------------------------------
+
+fn is_raw(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| deepdive_core::model::is_raw_ext(ext))
+}
+
+#[test]
+fn hide_raw_checkbox_on_the_left_hides_the_raw_files_of_the_demo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = demo_harness(tmp.path(), 300);
+    ready(&mut h);
+    step_until(&mut h, "hits", |h| h.state().lib.results.total == 300 && loaded(h) > 0);
+    assert!(
+        h.state().lib.results.hits.iter().any(|hit| is_raw(&hit.name)),
+        "the demo has RAW files"
+    );
+    h.get_by_label("Hide RAW files").click();
+    step_until(&mut h, "fewer hits", |h| {
+        h.state().lib.form.hide_raw && h.state().lib.results.total < 300 && !h.state().lib.results.loading
+    });
+    let state = h.state();
+    assert!(loaded(&h) > 0);
+    assert!(state.lib.results.hits.iter().all(|hit| !is_raw(&hit.name)));
+    assert!(state.lib.form.to_query().unwrap().hide_raw);
+}
+
+#[test]
+fn details_show_the_new_iptc_fields_and_the_form_finds_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = demo_harness(tmp.path(), 300);
+    ready(&mut h);
+    h.get_by_label("+ more filters …").click();
+    h.run();
+    type_into(&mut h, "Usage terms", "editorial");
+    step_until(&mut h, "the filtered hits", |h| {
+        let r = &h.state().lib.results;
+        r.answered && r.total > 0 && r.total < 300 && !r.loading
+    });
+    let name = h.state().lib.results.hits[0].name.clone();
+    select_and_wait_for_detail(&mut h, &name);
+    assert!(h.query_all_by_label("Usage terms").next().is_some(), "the label");
+    assert!(
+        h.query_all_by_label("Licensed for editorial use only").next().is_some(),
+        "the value"
+    );
+}

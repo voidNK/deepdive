@@ -264,6 +264,13 @@ fn spec(i: usize) -> Spec {
     } else {
         *rng.pick(&["jpg", "jpg", "jpg", "heic", "png"])
     };
+    // some files are RAW (from the number alone, so the random stream stays as it was): a photo in twelve, a video
+    // in fifteen
+    let ext = match (video, i % 12, i % 15) {
+        (false, 5, _) => ["nef", "dng", "cr3", "arw"][i / 12 % 4],
+        (true, _, 7) => ["braw", "r3d"][i / 15 % 2],
+        _ => ext,
+    };
     let root = if video {
         3
     } else {
@@ -323,6 +330,25 @@ fn extract(rng: &mut Rng, kind: FileKind, camera: usize, shape: usize, taken_utc
         height: Some(height),
         ..MediaMeta::default()
     };
+    // a tenth of the files carry the rights and context fields of IPTC (from the time alone: no random draws)
+    if taken_utc.rem_euclid(10) == 3 {
+        meta.title = Some("Demo title".into());
+        meta.description_writer = Some("Demo Editor".into());
+        meta.usage_terms = Some("Licensed for editorial use only".into());
+        meta.copyright_owner = Some("Demo Photographer".into());
+        meta.creator_contact = Some("Demo Street 1, Demo City, photographer@example.com".into());
+        meta.genre = Some("Documentary".into());
+        meta.model_release = Some("Not applicable".into());
+        meta.property_release = Some("Not applicable".into());
+    }
+    if taken_utc.rem_euclid(20) == 3 {
+        meta.scene_codes = Some("010100, 011200".into());
+        meta.subject_codes = Some("01000000".into());
+        meta.organisations = Some("Demo Press Agency".into());
+        meta.location_shown = Some("Old Harbour, Demo City, Demo Region, Demo Country".into());
+        meta.location_created = Some("Demo City, Demo Region, Demo Country".into());
+        meta.digital_source_type = Some("http://cv.iptc.org/newscodes/digitalsourcetype/digitalCapture".into());
+    }
     let mut tags = vec![
         RawTag {
             ns: TagNs::Exif,

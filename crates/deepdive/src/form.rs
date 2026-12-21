@@ -62,6 +62,31 @@ pub enum Field {
     Caption,
     JobId,
     PathContains,
+    Title,
+    Headline,
+    Copyright,
+    CreatorTitle,
+    Instructions,
+    CountryCode,
+    SupplementalCategory,
+    DescriptionWriter,
+    UsageTerms,
+    CopyrightOwner,
+    CreatorContact,
+    Genre,
+    SceneCodes,
+    SubjectCodes,
+    Organisations,
+    LocationShown,
+    LocationCreated,
+    DigitalSourceType,
+    ModelRelease,
+    PropertyRelease,
+    MaxUrgency,
+    IptcCreatedFrom,
+    IptcCreatedTo,
+    /// "Hide RAW files" (a check box, never an error).
+    HideRaw,
     /// Tag row at this index (key or value).
     Tag(usize),
 }
@@ -108,6 +133,33 @@ pub struct SearchForm {
     pub caption: String,
     pub job_id: String,
     pub path_contains: String,
+    pub title: String,
+    pub headline: String,
+    pub copyright: String,
+    pub creator_title: String,
+    pub instructions: String,
+    pub country_code: String,
+    pub supplemental_category: String,
+    pub description_writer: String,
+    pub usage_terms: String,
+    pub copyright_owner: String,
+    pub creator_contact: String,
+    pub genre: String,
+    pub scene_codes: String,
+    pub subject_codes: String,
+    pub organisations: String,
+    pub location_shown: String,
+    pub location_created: String,
+    pub digital_source_type: String,
+    pub model_release: String,
+    pub property_release: String,
+    /// "At most this urgency" (1-8 are offered).
+    pub max_urgency: Option<u8>,
+    /// The date the IPTC data was created (not the taken date).
+    pub iptc_created_from: Option<NaiveDate>,
+    pub iptc_created_to: Option<NaiveDate>,
+    /// Leave RAW files out of the results.
+    pub hide_raw: bool,
     pub taken_from: Option<NaiveDate>,
     pub taken_to: Option<NaiveDate>,
     pub make: Option<String>,
@@ -169,6 +221,30 @@ impl Default for SearchForm {
             caption: String::new(),
             job_id: String::new(),
             path_contains: String::new(),
+            title: String::new(),
+            headline: String::new(),
+            copyright: String::new(),
+            creator_title: String::new(),
+            instructions: String::new(),
+            country_code: String::new(),
+            supplemental_category: String::new(),
+            description_writer: String::new(),
+            usage_terms: String::new(),
+            copyright_owner: String::new(),
+            creator_contact: String::new(),
+            genre: String::new(),
+            scene_codes: String::new(),
+            subject_codes: String::new(),
+            organisations: String::new(),
+            location_shown: String::new(),
+            location_created: String::new(),
+            digital_source_type: String::new(),
+            model_release: String::new(),
+            property_release: String::new(),
+            max_urgency: None,
+            iptc_created_from: None,
+            iptc_created_to: None,
+            hide_raw: false,
             taken_from: None,
             taken_to: None,
             make: None,
@@ -355,6 +431,13 @@ impl SearchForm {
             c.err(Field::TakenTo, "form.err.date_range");
         }
 
+        if let (Some(a), Some(b)) = (self.iptc_created_from, self.iptc_created_to)
+            && a > b
+        {
+            c.err(Field::IptcCreatedFrom, "form.err.date_range");
+            c.err(Field::IptcCreatedTo, "form.err.date_range");
+        }
+
         let gps = match self.gps_mode {
             GpsMode::Any => GpsFilter::Any,
             GpsMode::Has => GpsFilter::Has,
@@ -431,7 +514,7 @@ impl SearchForm {
             text: opt(&self.text),
             space: self.space,
             folder: self.folder.as_ref().map(|(_, scope)| scope.clone()),
-            hide_raw: false, // wired to the form in a later task
+            hide_raw: self.hide_raw,
             kinds,
             taken_from: self.taken_from,
             taken_to: self.taken_to,
@@ -473,8 +556,29 @@ impl SearchForm {
             only_errors: self.only_errors,
             sort: self.sort,
             sort_desc: self.sort_desc,
-            // the new IPTC filters (title, copyright, ..., max_urgency, iptc_created_*) are wired to the form in Task 3
-            ..Query::default()
+            title: opt(&self.title),
+            headline: opt(&self.headline),
+            copyright: opt(&self.copyright),
+            creator_title: opt(&self.creator_title),
+            instructions: opt(&self.instructions),
+            country_code: opt(&self.country_code),
+            supplemental_category: opt(&self.supplemental_category),
+            description_writer: opt(&self.description_writer),
+            usage_terms: opt(&self.usage_terms),
+            copyright_owner: opt(&self.copyright_owner),
+            creator_contact: opt(&self.creator_contact),
+            genre: opt(&self.genre),
+            scene_codes: opt(&self.scene_codes),
+            subject_codes: opt(&self.subject_codes),
+            organisations: opt(&self.organisations),
+            location_shown: opt(&self.location_shown),
+            location_created: opt(&self.location_created),
+            digital_source_type: opt(&self.digital_source_type),
+            model_release: opt(&self.model_release),
+            property_release: opt(&self.property_release),
+            max_urgency: self.max_urgency,
+            iptc_created_from: self.iptc_created_from,
+            iptc_created_to: self.iptc_created_to,
         })
     }
 
@@ -511,6 +615,30 @@ impl SearchForm {
             caption: s(&q.caption_contains),
             job_id: s(&q.job_id),
             path_contains: s(&q.path_contains),
+            title: s(&q.title),
+            headline: s(&q.headline),
+            copyright: s(&q.copyright),
+            creator_title: s(&q.creator_title),
+            instructions: s(&q.instructions),
+            country_code: s(&q.country_code),
+            supplemental_category: s(&q.supplemental_category),
+            description_writer: s(&q.description_writer),
+            usage_terms: s(&q.usage_terms),
+            copyright_owner: s(&q.copyright_owner),
+            creator_contact: s(&q.creator_contact),
+            genre: s(&q.genre),
+            scene_codes: s(&q.scene_codes),
+            subject_codes: s(&q.subject_codes),
+            organisations: s(&q.organisations),
+            location_shown: s(&q.location_shown),
+            location_created: s(&q.location_created),
+            digital_source_type: s(&q.digital_source_type),
+            model_release: s(&q.model_release),
+            property_release: s(&q.property_release),
+            max_urgency: q.max_urgency,
+            iptc_created_from: q.iptc_created_from,
+            iptc_created_to: q.iptc_created_to,
+            hide_raw: q.hide_raw,
             taken_from: q.taken_from,
             taken_to: q.taken_to,
             make: q.make.clone(),
@@ -565,6 +693,71 @@ impl SearchForm {
             }
         }
         f
+    }
+}
+
+impl SearchForm {
+    /// Whether the value behind `field` narrows the search (for counters on the form's tabs). Text counts when it
+    /// is not blank; a tag row counts when its key is set; the position fields count with their GPS mode.
+    pub fn is_active(&self, field: Field) -> bool {
+        let t = |s: &str| !s.trim().is_empty();
+        match field {
+            Field::TakenFrom => self.taken_from.is_some(),
+            Field::TakenTo => self.taken_to.is_some(),
+            Field::Lat | Field::Lon | Field::RadiusKm => self.gps_mode == GpsMode::Radius,
+            Field::BoxMinLat | Field::BoxMinLon | Field::BoxMaxLat | Field::BoxMaxLon => self.gps_mode == GpsMode::BBox,
+            Field::Text => t(&self.text),
+            Field::IsoMin => t(&self.iso_min),
+            Field::IsoMax => t(&self.iso_max),
+            Field::FNumberMin => t(&self.f_min),
+            Field::FNumberMax => t(&self.f_max),
+            Field::ExposureMin => t(&self.exposure_min),
+            Field::ExposureMax => t(&self.exposure_max),
+            Field::FocalMin => t(&self.focal_min),
+            Field::FocalMax => t(&self.focal_max),
+            Field::SizeMbMin => t(&self.size_mb_min),
+            Field::SizeMbMax => t(&self.size_mb_max),
+            Field::MinMegapixels => t(&self.min_mp),
+            Field::DurationMin => t(&self.duration_min),
+            Field::DurationMax => t(&self.duration_max),
+            Field::Persons => t(&self.persons),
+            Field::Event => t(&self.event),
+            Field::Category => t(&self.category),
+            Field::Sublocation => t(&self.sublocation),
+            Field::City => t(&self.city),
+            Field::Region => t(&self.region),
+            Field::Country => t(&self.country),
+            Field::Creator => t(&self.creator),
+            Field::Credit => t(&self.credit),
+            Field::Caption => t(&self.caption),
+            Field::JobId => t(&self.job_id),
+            Field::PathContains => t(&self.path_contains),
+            Field::Title => t(&self.title),
+            Field::Headline => t(&self.headline),
+            Field::Copyright => t(&self.copyright),
+            Field::CreatorTitle => t(&self.creator_title),
+            Field::Instructions => t(&self.instructions),
+            Field::CountryCode => t(&self.country_code),
+            Field::SupplementalCategory => t(&self.supplemental_category),
+            Field::DescriptionWriter => t(&self.description_writer),
+            Field::UsageTerms => t(&self.usage_terms),
+            Field::CopyrightOwner => t(&self.copyright_owner),
+            Field::CreatorContact => t(&self.creator_contact),
+            Field::Genre => t(&self.genre),
+            Field::SceneCodes => t(&self.scene_codes),
+            Field::SubjectCodes => t(&self.subject_codes),
+            Field::Organisations => t(&self.organisations),
+            Field::LocationShown => t(&self.location_shown),
+            Field::LocationCreated => t(&self.location_created),
+            Field::DigitalSourceType => t(&self.digital_source_type),
+            Field::ModelRelease => t(&self.model_release),
+            Field::PropertyRelease => t(&self.property_release),
+            Field::MaxUrgency => self.max_urgency.is_some(),
+            Field::IptcCreatedFrom => self.iptc_created_from.is_some(),
+            Field::IptcCreatedTo => self.iptc_created_to.is_some(),
+            Field::HideRaw => self.hide_raw,
+            Field::Tag(i) => self.tags.get(i).is_some_and(|r| t(&r.key)),
+        }
     }
 }
 
@@ -928,6 +1121,118 @@ mod tests {
         let q = r.to_query().unwrap();
         assert_eq!(SearchForm::from_query(&q).to_query().unwrap(), q);
         assert_eq!(SearchForm::from_query(&Query::default()), SearchForm::default());
+    }
+
+    #[test]
+    fn new_iptc_values_roundtrip_and_count_as_active() {
+        let d = |d| NaiveDate::from_ymd_opt(2024, 11, d);
+        let mut f = SearchForm {
+            hide_raw: true,
+            max_urgency: Some(3),
+            iptc_created_from: d(2),
+            iptc_created_to: d(9),
+            ..Default::default()
+        };
+        f.title = " v-title ".into();
+        f.headline = " v-headline ".into();
+        f.copyright = " v-copyright ".into();
+        f.creator_title = " v-creator_title ".into();
+        f.instructions = " v-instructions ".into();
+        f.country_code = " v-country_code ".into();
+        f.supplemental_category = " v-supplemental_category ".into();
+        f.description_writer = " v-description_writer ".into();
+        f.usage_terms = " v-usage_terms ".into();
+        f.copyright_owner = " v-copyright_owner ".into();
+        f.creator_contact = " v-creator_contact ".into();
+        f.genre = " v-genre ".into();
+        f.scene_codes = " v-scene_codes ".into();
+        f.subject_codes = " v-subject_codes ".into();
+        f.organisations = " v-organisations ".into();
+        f.location_shown = " v-location_shown ".into();
+        f.location_created = " v-location_created ".into();
+        f.digital_source_type = " v-digital_source_type ".into();
+        f.model_release = " v-model_release ".into();
+        f.property_release = " v-property_release ".into();
+        let q = f.to_query().unwrap();
+        assert!(q.hide_raw);
+        assert_eq!(
+            (q.max_urgency, q.iptc_created_from, q.iptc_created_to),
+            (Some(3), d(2), d(9))
+        );
+        assert_eq!(q.title.as_deref(), Some("v-title"));
+        assert_eq!(q.headline.as_deref(), Some("v-headline"));
+        assert_eq!(q.copyright.as_deref(), Some("v-copyright"));
+        assert_eq!(q.creator_title.as_deref(), Some("v-creator_title"));
+        assert_eq!(q.instructions.as_deref(), Some("v-instructions"));
+        assert_eq!(q.country_code.as_deref(), Some("v-country_code"));
+        assert_eq!(q.supplemental_category.as_deref(), Some("v-supplemental_category"));
+        assert_eq!(q.description_writer.as_deref(), Some("v-description_writer"));
+        assert_eq!(q.usage_terms.as_deref(), Some("v-usage_terms"));
+        assert_eq!(q.copyright_owner.as_deref(), Some("v-copyright_owner"));
+        assert_eq!(q.creator_contact.as_deref(), Some("v-creator_contact"));
+        assert_eq!(q.genre.as_deref(), Some("v-genre"));
+        assert_eq!(q.scene_codes.as_deref(), Some("v-scene_codes"));
+        assert_eq!(q.subject_codes.as_deref(), Some("v-subject_codes"));
+        assert_eq!(q.organisations.as_deref(), Some("v-organisations"));
+        assert_eq!(q.location_shown.as_deref(), Some("v-location_shown"));
+        assert_eq!(q.location_created.as_deref(), Some("v-location_created"));
+        assert_eq!(q.digital_source_type.as_deref(), Some("v-digital_source_type"));
+        assert_eq!(q.model_release.as_deref(), Some("v-model_release"));
+        assert_eq!(q.property_release.as_deref(), Some("v-property_release"));
+        // a saved search holds the trimmed values and loads back to the same query
+        let back = SearchForm::from_query(&q);
+        assert_eq!(back.to_query().unwrap(), q);
+        assert!(back.hide_raw);
+        for field in [
+            Field::Title,
+            Field::Headline,
+            Field::Copyright,
+            Field::CreatorTitle,
+            Field::Instructions,
+            Field::CountryCode,
+            Field::SupplementalCategory,
+            Field::DescriptionWriter,
+            Field::UsageTerms,
+            Field::CopyrightOwner,
+            Field::CreatorContact,
+            Field::Genre,
+            Field::SceneCodes,
+            Field::SubjectCodes,
+            Field::Organisations,
+            Field::LocationShown,
+            Field::LocationCreated,
+            Field::DigitalSourceType,
+            Field::ModelRelease,
+            Field::PropertyRelease,
+            Field::MaxUrgency,
+            Field::IptcCreatedFrom,
+            Field::IptcCreatedTo,
+            Field::HideRaw,
+        ] {
+            assert!(f.is_active(field), "{field:?}");
+            assert!(!SearchForm::default().is_active(field), "{field:?}");
+        }
+        let blank = SearchForm {
+            title: "  ".into(),
+            ..Default::default()
+        };
+        assert!(!blank.is_active(Field::Title));
+    }
+
+    #[test]
+    fn iptc_created_range_is_checked() {
+        let f = SearchForm {
+            iptc_created_from: NaiveDate::from_ymd_opt(2024, 5, 2),
+            iptc_created_to: NaiveDate::from_ymd_opt(2024, 5, 1),
+            ..Default::default()
+        };
+        assert_eq!(
+            keys(f.to_query()),
+            [
+                (Field::IptcCreatedFrom, "form.err.date_range"),
+                (Field::IptcCreatedTo, "form.err.date_range")
+            ]
+        );
     }
 
     #[test]

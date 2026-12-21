@@ -282,6 +282,7 @@ fn top(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.checkbox(&mut f.photo, cat.tr("filter.photos"));
         ui.checkbox(&mut f.video, cat.tr("filter.videos"));
+        ui.checkbox(&mut f.hide_raw, cat.tr("filter.hide_raw"));
     });
     ui.end_row();
 }
@@ -321,7 +322,6 @@ fn iptc(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
         m.text_row(ui, cat.tr("form.credit"), &mut f.credit, Field::Credit);
         m.text_row(ui, cat.tr("form.caption"), &mut f.caption, Field::Caption);
         m.text_row(ui, cat.tr("form.job_id"), &mut f.job_id, Field::JobId);
-
         let label = ui.label(cat.tr("form.rating"));
         egui::ComboBox::from_id_salt("min_rating")
             .selected_text(
@@ -372,6 +372,121 @@ fn iptc(lib: &mut Library, cat: &Catalog, m: &Marks, ui: &mut egui::Ui) {
             })
             .response
             .labelled_by(label.id);
+        ui.end_row();
+
+        // the plain layout for now: the form gets tabs later
+        m.text_row(ui, cat.tr("detail.title"), &mut f.title, Field::Title);
+        m.text_row(ui, cat.tr("detail.headline"), &mut f.headline, Field::Headline);
+        m.text_row(ui, cat.tr("detail.copyright"), &mut f.copyright, Field::Copyright);
+        m.text_row(
+            ui,
+            cat.tr("detail.creator_title"),
+            &mut f.creator_title,
+            Field::CreatorTitle,
+        );
+        m.text_row(
+            ui,
+            cat.tr("detail.instructions"),
+            &mut f.instructions,
+            Field::Instructions,
+        );
+        m.text_row(ui, cat.tr("form.country_code"), &mut f.country_code, Field::CountryCode);
+        m.text_row(
+            ui,
+            cat.tr("form.supplemental_category"),
+            &mut f.supplemental_category,
+            Field::SupplementalCategory,
+        );
+        m.text_row(
+            ui,
+            cat.tr("form.description_writer"),
+            &mut f.description_writer,
+            Field::DescriptionWriter,
+        );
+        m.text_row(ui, cat.tr("form.usage_terms"), &mut f.usage_terms, Field::UsageTerms);
+        m.text_row(
+            ui,
+            cat.tr("form.copyright_owner"),
+            &mut f.copyright_owner,
+            Field::CopyrightOwner,
+        );
+        m.text_row(
+            ui,
+            cat.tr("form.creator_contact"),
+            &mut f.creator_contact,
+            Field::CreatorContact,
+        );
+        m.text_row(ui, cat.tr("form.genre"), &mut f.genre, Field::Genre);
+        m.text_row(ui, cat.tr("form.scene_codes"), &mut f.scene_codes, Field::SceneCodes);
+        m.text_row(
+            ui,
+            cat.tr("form.subject_codes"),
+            &mut f.subject_codes,
+            Field::SubjectCodes,
+        );
+        m.text_row(
+            ui,
+            cat.tr("form.organisations"),
+            &mut f.organisations,
+            Field::Organisations,
+        );
+        m.text_row(
+            ui,
+            cat.tr("form.location_shown"),
+            &mut f.location_shown,
+            Field::LocationShown,
+        );
+        m.text_row(
+            ui,
+            cat.tr("form.location_created"),
+            &mut f.location_created,
+            Field::LocationCreated,
+        );
+        m.text_row(
+            ui,
+            cat.tr("form.digital_source_type"),
+            &mut f.digital_source_type,
+            Field::DigitalSourceType,
+        );
+        m.text_row(
+            ui,
+            cat.tr("form.model_release"),
+            &mut f.model_release,
+            Field::ModelRelease,
+        );
+        m.text_row(
+            ui,
+            cat.tr("form.property_release"),
+            &mut f.property_release,
+            Field::PropertyRelease,
+        );
+
+        let label = ui.label(cat.tr("form.urgency_max"));
+        egui::ComboBox::from_id_salt("max_urgency")
+            .selected_text(
+                f.max_urgency
+                    .map_or_else(|| cat.tr("filter.any").to_string(), |n| format!("≤ {n}")),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut f.max_urgency, None, cat.tr("filter.any"));
+                for n in 1..=8u8 {
+                    ui.selectable_value(&mut f.max_urgency, Some(n), format!("≤ {n}"));
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+
+        ui.label(cat.tr("form.iptc_created"));
+        ui.horizontal(|ui| {
+            date_field(
+                ui,
+                cat.tr("filter.date_from"),
+                "iptc_created_from",
+                &mut f.iptc_created_from,
+            );
+            date_field(ui, cat.tr("filter.date_to"), "iptc_created_to", &mut f.iptc_created_to);
+        });
         ui.end_row();
     });
 }

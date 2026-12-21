@@ -349,6 +349,7 @@ fn quick_filters(lib: &mut Library, cat: &Catalog, ui: &mut egui::Ui) {
         ui.checkbox(&mut lib.form.photo, cat.tr("filter.photos"));
         ui.checkbox(&mut lib.form.video, cat.tr("filter.videos"));
     });
+    ui.checkbox(&mut lib.form.hide_raw, cat.tr("filter.hide_raw"));
     filters::date_field(ui, cat.tr("filter.date_from"), "quick_from", &mut lib.form.taken_from);
     filters::date_field(ui, cat.tr("filter.date_to"), "quick_to", &mut lib.form.taken_to);
 
