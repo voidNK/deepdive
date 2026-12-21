@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Edit mode: a new setting (off by default) lets you edit the IPTC fields of JPEG files from the details and the
+  lightbox (key E). The metadata is written safely (temporary file, checked, then replaced; the original stays
+  untouched on failure, a file that changed meanwhile is refused) and the index is updated. Image data is not
+  touched; other formats are shown as not editable; composite fields are read-only.
+- Several files: Ctrl-click, Shift-click, Ctrl+A (all hits of the search, not only the loaded ones) and Esc select
+  files; "Edit N files" adds or removes keywords, persons and supplemental categories and sets or clears fields,
+  with confirmation, progress, cancel and a summary.
+- IPTC blocks split over several APP13 segments are now read completely.
+- The promise "deepdive never writes into your media folders" now holds unless edit mode is on and you click Save or
+  Apply.
+
 ## 0.1.0-rc.10 – 2026-12-21 (pre-release)
 
 - RAW files: "Hide RAW files" in the left column (under Photos / Videos, and in the search form) leaves the RAW

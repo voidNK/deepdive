@@ -18,7 +18,8 @@ between the two.
   that many, 6 to 9 and 0 give a colour; stars and colours show in the grid and the list and are search filters.
 - Map of the photos with GPS: clusters, drag to pan, wheel to zoom, Shift-drag to select an area.
 - Spaces that group folders; recursive indexing from the app (manual, at start, at an interval) with progress.
-  deepdive never writes into your media folders.
+  deepdive writes into your media folders only in edit mode (see Usage), never otherwise.
+- Optional edit mode: edit the IPTC fields of JPEG files, one file or many at once.
 - Local SQLite index or a shared PostgreSQL index; moving between the two from the app.
 - 12 languages (German and English reviewed, ten machine translated), light and dark theme.
 - One running copy: starting deepdive again brings the open window to the front.
@@ -114,7 +115,7 @@ and date and always get the placeholder: ffmpeg cannot read them.
 1. **Create a space.** A *space* groups folders (for example "Holidays" or "Work"). Click "+ New space" in the left
    column and give it a name. Spaces only organise the index; nothing on disk changes.
 2. **Add a folder.** Select the space and click "Add folder …". deepdive indexes the folder and its subfolders
-   (file name, EXIF, IPTC and video metadata, thumbnails). It never writes into your media folders. A folder that is
+   (file name, EXIF, IPTC and video metadata, thumbnails). Indexing never writes into your media folders. A folder that is
    part of several spaces is indexed once. Use "Index now" to scan again; the settings can also index at start and
    at an interval. While a run is going, the top bar shows its progress; click it for details.
 3. **Search.** Type in the top bar to search names, descriptions and keywords. The filters in the left column
@@ -127,7 +128,20 @@ and date and always get the placeholder: ffmpeg cannot read them.
    location and the connections (mail, Ollama, Anthropic). Changes are saved at once.
 5. **Move the index.** Under "Storage" choose another SQLite file or a PostgreSQL database, test the connection and
    click "Move the index there". The old index stays untouched until you confirm that it may be deleted.
-6. **Log file.** deepdive writes `deepdive.log` (at most 1 MiB, then `deepdive.log.1`) into its data folder. The
+6. **Edit IPTC (optional).** Edit mode is off by default; deepdive then never writes into a media file. Switch it on
+   in Settings (General), and every JPEG gets an "Edit" button in the details and the lightbox (key E). Change the
+   fields and click "Save"; deepdive writes the IPTC/XMP metadata into the file and updates the index. Only JPEG
+   files and only IPTC/XMP metadata are written, the image data stays untouched; other formats show "Edit" as not
+   editable. The composite fields (creator contact, copyright owner, location shown, location created) are shown
+   read-only.
+   - *Several files.* Ctrl-click and Shift-click select several files, Ctrl+A selects all hits of the search, Esc
+     clears the selection. "Edit N files" can add or remove keywords, persons and supplemental categories and set or
+     clear the other fields. "Apply" asks for confirmation, shows the progress, can be cancelled, and ends with a
+     summary of the files that were saved and those that were not.
+   - *Safety.* deepdive writes a temporary file next to the original, checks it and only then replaces the original.
+     If anything fails, the original stays untouched. If a file changed since you opened it, it is refused. There is
+     no undo: the old values are gone once saved, so keep a backup of files you care about.
+7. **Log file.** deepdive writes `deepdive.log` (at most 1 MiB, then `deepdive.log.1`) into its data folder. The
    "i" button in the top bar shows the exact path and opens the folder.
 
 **Keychain.** The PostgreSQL password is never written to the configuration file. If you ask for it, deepdive
