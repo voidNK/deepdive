@@ -23,11 +23,11 @@ mod top_bar;
 
 use eframe::egui::{self, Frame, Margin};
 
+use deepdive_core::config::{LEFT_WIDTH, RIGHT_WIDTH};
+
 use crate::app::{App, View};
 use crate::startup::StoreState;
 
-const LEFT_WIDTH: f32 = 280.0;
-const RIGHT_WIDTH: f32 = 340.0;
 const COLLAPSED_WIDTH: f32 = 30.0;
 
 /// Draws one frame: the library layout once the index is open, otherwise the screen for its state.
@@ -58,10 +58,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if matches!(app.state, StoreState::Ready(_)) {
         lightbox::show(app, ui.ctx());
     }
-    if matches!(app.state, StoreState::Ready(_)) {
-        edit::show(app, ui.ctx());
-        edit_batch::show(app, ui.ctx());
-    }
 }
 
 /// Layout "Bibliothek": top bar, collapsible left and right columns, results in the centre.
@@ -69,9 +65,10 @@ fn library(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::top("top").show(ui, |ui| top_bar::show(app, ui));
 
     if app.left_open {
-        egui::Panel::left("left")
-            .exact_size(LEFT_WIDTH)
-            .resizable(false)
+        let shown = egui::Panel::left("left")
+            .default_size(app.cfg.left_width)
+            .size_range(LEFT_WIDTH)
+            .resizable(true)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(app.cat.tr("panel.left.title"));
@@ -84,6 +81,7 @@ fn library(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 sidebar::show(app, ui);
             });
+        column_width(app, ui, shown.response.rect, true);
     } else {
         egui::Panel::left("left_collapsed")
             .exact_size(COLLAPSED_WIDTH)
@@ -96,9 +94,10 @@ fn library(app: &mut App, ui: &mut egui::Ui) {
     }
 
     if app.right_open {
-        egui::Panel::right("details")
-            .exact_size(RIGHT_WIDTH)
-            .resizable(false)
+        let shown = egui::Panel::right("details")
+            .default_size(app.cfg.right_width)
+            .size_range(RIGHT_WIDTH)
+            .resizable(true)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if arrow_button(ui, false, app.cat.tr("panel.right.collapse")).clicked() {
@@ -109,6 +108,7 @@ fn library(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 details::show(app, ui);
             });
+        column_width(app, ui, shown.response.rect, false);
     } else {
         egui::Panel::right("details_collapsed")
             .exact_size(COLLAPSED_WIDTH)
@@ -136,6 +136,10 @@ fn library(app: &mut App, ui: &mut egui::Ui) {
                 map::show(app, ui);
             } else {
                 filters::show(app, ui);
+                // the IPTC edit area below the results, while it is shown
+                if app.editing.docked {
+                    edit::dock(app, ui);
+                }
                 results::show(app, ui);
             }
         });
@@ -166,4 +170,31 @@ fn arrow_button(ui: &mut egui::Ui, points_left: bool, label: &str) -> egui::Resp
         egui::Stroke::NONE,
     ));
     response.on_hover_text(label)
+}
+
+/// How near the edge of a column a press must be to drag it.
+const GRAB: f32 = 8.0;
+
+/// Keeps the width a column was dragged to. A drag belongs to the column whose inner edge was pressed; its width is
+/// taken while the button is down and saved once it is released. The other column may only have been squeezed (the
+/// window too narrow) and keeps the width it had.
+fn column_width(app: &mut App, ui: &egui::Ui, rect: egui::Rect, left: bool) {
+    let edge = if left { rect.right() } else { rect.left() };
+    let (pressed, down, origin) =
+        ui.input(|i| (i.pointer.any_pressed(), i.pointer.any_down(), i.pointer.press_origin()));
+    if pressed && origin.is_some_and(|p| (p.x - edge).abs() <= GRAB && rect.y_range().contains(p.y)) {
+        app.column_drag = Some(left);
+    }
+    if down && app.column_drag == Some(left) {
+        let kept = if left {
+            &mut app.cfg.left_width
+        } else {
+            &mut app.cfg.right_width
+        };
+        *kept = rect.width().round();
+    }
+    if !down && app.column_drag == Some(left) {
+        app.column_drag = None;
+        app.save_config();
+    }
 }

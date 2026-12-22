@@ -130,8 +130,8 @@ fn empty_hint(lib: &mut Library, cat: &Catalog, ui: &mut Ui) -> bool {
 /// Moves the selection with the arrow keys (not while a text field has the keyboard). `cols` is the number of
 /// tiles per row, 1 in the list.
 fn arrow_keys(ui: &Ui, lib: &mut Library, cols: usize) {
-    // The open lightbox pages with the arrows itself; the open editor keeps its file.
-    if lib.lightbox.is_some() || lib.editor_open {
+    // The open lightbox pages with the arrows itself. The edit area follows the selection.
+    if lib.lightbox.is_some() {
         return;
     }
     // Only when no widget (text field, slider, combo box) has the keyboard.

@@ -1,11 +1,12 @@
-//! The window "Edit IPTC – N files": per text field "unchanged" / "set to …" / "clear", items to add to and remove
-//! from keywords, persons and supplemental categories; then the question, the progress "k of N" with Cancel and the
-//! summary with the files that failed. It only changes [`crate::editing::batch::BatchEditor`]; the app writes.
+//! The edit area "Edit IPTC – N files" below the results: per text field "unchanged" / "set to …" / "clear",
+//! items to add to and remove from keywords, persons and supplemental categories; then the question, the progress
+//! "k of N" with Cancel and the summary with the files that failed. It only changes
+//! [`crate::editing::batch::BatchEditor`]; the app writes.
 
 use deepdive_core::i18n::Catalog;
-use eframe::egui::{self, Button, Id, Key, Label, Modifiers, Order, RichText, Ui};
+use eframe::egui::{self, Button, Frame, Label, RichText, Ui};
 
-use super::edit::{FIELD_WIDTH, MAX_HEIGHT_SHARE, label, mark, tab_bar};
+use super::edit::{FIELD_WIDTH, escape, head, label, mark, tab_bar};
 use super::filters::combo;
 use crate::app::App;
 use crate::editing::batch::{BatchEditor, BatchPhase, TextChoice, batch_items};
@@ -16,39 +17,29 @@ enum Action {
     Close,
 }
 
-/// Draws the window when it is open, above everything else.
-pub fn show(app: &mut App, ctx: &egui::Context) {
+/// Draws the editor of several files into the edit area below the results.
+pub fn show(app: &mut App, ui: &mut Ui) {
     let cat = app.cat;
     let hold_writes = app.lib.hold_writes;
+    let esc = escape(app, ui);
     let Some(batch) = app.editing.batch.as_mut() else {
         return;
     };
     let running = batch.phase == BatchPhase::Running;
-    let typing = ctx.text_edit_focused();
-    let mut open = true;
     let mut action = None;
     let count = batch.items.len().to_string();
     let title = cat.trf("edit.batch_title", &[("count", &count)]);
-    let max_height = ctx.content_rect().height() * MAX_HEIGHT_SHARE;
-    // the id names this window: nothing typed carries over to the next one
-    let shown = egui::Window::new(title)
-        .id(Id::unique(("iptc-batch", batch.no)))
-        .order(Order::Foreground)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(FIELD_WIDTH + 320.0)
-        .open(&mut open)
-        .show(ctx, |ui| match batch.phase {
-            BatchPhase::Editing => action = editing(ui, &cat, batch, hold_writes, max_height),
-            BatchPhase::Confirm => confirm(ui, &cat, batch, hold_writes, &mut action),
-            BatchPhase::Running => running_view(ui, &cat, batch),
-            BatchPhase::Finished => action = finished(ui, &cat, batch, max_height),
-        });
-    if let Some(shown) = shown {
-        ctx.move_to_top(shown.response.layer_id);
+    if head(ui, &cat, &title, !running) {
+        action = Some(Action::Close);
     }
-    let escape = !running && !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-    if (!open || escape) && !running {
+    // the ids name this editor: nothing typed carries over to the next one
+    ui.push_id(("iptc-batch", batch.no), |ui| match batch.phase {
+        BatchPhase::Editing => action = editing(ui, &cat, batch, hold_writes).or(action.take()),
+        BatchPhase::Confirm => confirm(ui, &cat, batch, hold_writes, &mut action),
+        BatchPhase::Running => running_view(ui, &cat, batch),
+        BatchPhase::Finished => finished(ui, &cat, batch),
+    });
+    if esc && !running {
         action = Some(Action::Close);
     }
     match action {
@@ -59,16 +50,42 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 }
 
 /// The choices: tabs, fields, the hint and "Apply" / "Cancel".
-fn editing(ui: &mut Ui, cat: &Catalog, batch: &mut BatchEditor, hold_writes: bool, max_height: f32) -> Option<Action> {
+fn editing(ui: &mut Ui, cat: &Catalog, batch: &mut BatchEditor, hold_writes: bool) -> Option<Action> {
+    let mut action = None;
+    // the buttons stay at the bottom; the fields scroll above them
+    egui::Panel::bottom("iptc-batch-foot")
+        .resizable(false)
+        .frame(Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4)))
+        .show(ui, |ui| {
+            ui.weak(cat.tr("edit.lists_hint"));
+            if batch.skipped() > 0 {
+                let skipped = batch.skipped().to_string();
+                ui.weak(cat.trf("edit.batch_skipped", &[("count", &skipped)]));
+            }
+            if hold_writes {
+                ui.colored_label(ui.visuals().warn_fg_color, cat.tr("edit.moving"));
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(batch.can_apply() && !hold_writes, Button::new(cat.tr("edit.apply")))
+                    .clicked()
+                {
+                    batch.confirm();
+                }
+                if ui.button(cat.tr("common.cancel")).clicked() {
+                    action = Some(Action::Close);
+                }
+            });
+        });
     let mut tab = batch.tab;
     tab_bar(ui, cat, &mut tab, |t| batch.changed_in(t), |t| batch.tab_has_error(t));
     batch.tab = tab;
     ui.separator();
     egui::ScrollArea::vertical()
-        .id_salt(("iptc-batch-fields", batch.no, batch.tab))
-        .max_height(max_height)
+        .id_salt(("iptc-batch-fields", batch.tab))
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            egui::Grid::new(("iptc-batch-grid", batch.no, batch.tab))
+            egui::Grid::new(("iptc-batch-grid", batch.tab))
                 .num_columns(3)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
@@ -81,27 +98,6 @@ fn editing(ui: &mut Ui, cat: &Catalog, batch: &mut BatchEditor, hold_writes: boo
                     }
                 });
         });
-    ui.separator();
-    ui.weak(cat.tr("edit.lists_hint"));
-    if batch.skipped() > 0 {
-        let skipped = batch.skipped().to_string();
-        ui.weak(cat.trf("edit.batch_skipped", &[("count", &skipped)]));
-    }
-    if hold_writes {
-        ui.colored_label(ui.visuals().warn_fg_color, cat.tr("edit.moving"));
-    }
-    let mut action = None;
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(batch.can_apply() && !hold_writes, Button::new(cat.tr("edit.apply")))
-            .clicked()
-        {
-            batch.confirm();
-        }
-        if ui.button(cat.tr("common.cancel")).clicked() {
-            action = Some(Action::Close);
-        }
-    });
     action
 }
 
@@ -198,8 +194,8 @@ fn running_view(ui: &mut Ui, cat: &Catalog, batch: &mut BatchEditor) {
     });
 }
 
-/// "k changed, u unchanged, s skipped, f failed", the files that failed and why, and Close.
-fn finished(ui: &mut Ui, cat: &Catalog, batch: &BatchEditor, max_height: f32) -> Option<Action> {
+/// "k changed, u unchanged, s skipped, f failed" and the files that failed and why ("Close" is in the head).
+fn finished(ui: &mut Ui, cat: &Catalog, batch: &BatchEditor) {
     let s = &batch.summary;
     let (changed, unchanged) = (s.changed.to_string(), s.unchanged.to_string());
     let (skipped, failed) = (s.skipped.to_string(), s.failed.len().to_string());
@@ -220,8 +216,8 @@ fn finished(ui: &mut Ui, cat: &Catalog, batch: &BatchEditor, max_height: f32) ->
     if !s.failed.is_empty() {
         ui.separator();
         egui::ScrollArea::vertical()
-            .id_salt(("iptc-batch-errors", batch.no))
-            .max_height(max_height)
+            .id_salt("iptc-batch-errors")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 for (name, e) in &s.failed {
                     let line = format!("{name}: {}", error_text(cat, e));
@@ -229,6 +225,4 @@ fn finished(ui: &mut Ui, cat: &Catalog, batch: &BatchEditor, max_height: f32) ->
                 }
             });
     }
-    ui.separator();
-    ui.button(cat.tr("common.close")).clicked().then_some(Action::Close)
 }

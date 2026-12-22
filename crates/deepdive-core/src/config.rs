@@ -41,6 +41,10 @@ pub struct Config {
     pub space_stars: u8,
     /// Edit mode: deepdive may write changed IPTC fields into JPEG files (off by default; only on "Save").
     pub edit_mode: bool,
+    /// Width of the left column (search, folders) in points, dragged by the user ([`LEFT_WIDTH`]).
+    pub left_width: f32,
+    /// Width of the right column (details) in points ([`RIGHT_WIDTH`]).
+    pub right_width: f32,
     /// The store the index lived in before the last move, kept until the user deletes it (or says to keep it).
     pub old_store: Option<OldStore>,
     /// Outgoing mail (the password lives in the keychain, never here).
@@ -60,6 +64,22 @@ pub enum OldStore {
 
 pub const DEFAULT_TILE_URL: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 pub const TILE_CACHE_MB: std::ops::RangeInclusive<u32> = 50..=5000;
+
+pub const DEFAULT_LEFT_WIDTH: f32 = 280.0;
+pub const DEFAULT_RIGHT_WIDTH: f32 = 340.0;
+/// The widths the left column may be dragged to.
+pub const LEFT_WIDTH: std::ops::RangeInclusive<f32> = 200.0..=600.0;
+/// The widths the right column may be dragged to.
+pub const RIGHT_WIDTH: std::ops::RangeInclusive<f32> = 260.0..=800.0;
+
+/// `w` within `range`; a value that is no number becomes `default`.
+pub fn clamp_width(w: f32, range: &std::ops::RangeInclusive<f32>, default: f32) -> f32 {
+    if w.is_finite() {
+        w.clamp(*range.start(), *range.end())
+    } else {
+        default
+    }
+}
 
 /// A usable tile URL template: http(s) and all of `{z}`, `{x}`, `{y}`.
 pub fn valid_tile_url(s: &str) -> bool {
@@ -249,6 +269,8 @@ impl Default for Config {
             check_updates: true,
             space_stars: 5,
             edit_mode: false,
+            left_width: DEFAULT_LEFT_WIDTH,
+            right_width: DEFAULT_RIGHT_WIDTH,
             old_store: None,
             mail: MailConfig::default(),
             ollama: OllamaConfig::default(),
@@ -263,6 +285,8 @@ impl Config {
         let mut cfg: Config = serde_json::from_str(&text)?;
         cfg.tile_cache_mb = cfg.tile_cache_mb.clamp(*TILE_CACHE_MB.start(), *TILE_CACHE_MB.end());
         cfg.space_stars = cfg.space_stars.clamp(1, 5);
+        cfg.left_width = clamp_width(cfg.left_width, &LEFT_WIDTH, DEFAULT_LEFT_WIDTH);
+        cfg.right_width = clamp_width(cfg.right_width, &RIGHT_WIDTH, DEFAULT_RIGHT_WIDTH);
         cfg.upgrade_ext_defaults();
         if !valid_tile_url(&cfg.tile_url) {
             cfg.tile_url = DEFAULT_TILE_URL.into();
@@ -398,6 +422,14 @@ mod tests {
         assert_eq!(c.tile_cache_mb, 500);
         assert!(c.check_updates);
         assert!(!c.edit_mode, "edit mode is off unless switched on");
+        assert_eq!((c.left_width, c.right_width), (DEFAULT_LEFT_WIDTH, DEFAULT_RIGHT_WIDTH));
+        std::fs::write(&p, r#"{"left_width": 5, "right_width": 99999}"#).unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(
+            (c.left_width, c.right_width),
+            (200.0, 800.0),
+            "column widths clamped on load"
+        );
         std::fs::write(&p, r#"{"tile_cache_mb": 1}"#).unwrap();
         assert_eq!(Config::load(&p).unwrap().tile_cache_mb, 50, "clamped on load");
         std::fs::write(&p, r#"{"tile_cache_mb": 999999}"#).unwrap();

@@ -88,9 +88,14 @@ pub struct UreqHttp {
 
 impl UreqHttp {
     pub fn new() -> Self {
+        Self::with_timeout(Duration::from_secs(15 * 60))
+    }
+
+    /// A transport whose requests give up after `global` (a download may take long, a question should not).
+    pub fn with_timeout(global: Duration) -> Self {
         let config = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_global(Some(Duration::from_secs(15 * 60)))
+            .timeout_connect(Some(Duration::from_secs(15).min(global)))
+            .timeout_global(Some(global))
             .build();
         UreqHttp {
             agent: ureq::Agent::new_with_config(config),

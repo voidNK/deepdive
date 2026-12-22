@@ -3942,10 +3942,16 @@ mod edit {
         select_and_wait_for_detail(&mut h, "bild1.jpg");
         edit_button(&h).unwrap().click();
         step_until(&mut h, "the reason", |h| {
-            h.query_by_label("The file or its folder is read-only").is_some()
+            h.query_all_by_label("The file or its folder is read-only").count() > 0
         });
         assert!(edit_button(&h).unwrap().accesskit_node().is_disabled());
         assert!(!h.state().editing.is_open());
+        assert!(h.state().editing.docked, "the edit area says why, below the results");
+        assert_eq!(
+            h.query_all_by_label("The file or its folder is read-only").count(),
+            2,
+            "in the details and in the edit area"
+        );
     }
 
     #[test]
@@ -3968,7 +3974,7 @@ mod edit {
     }
 
     #[test]
-    fn key_e_in_the_lightbox_opens_the_editor_above_it() {
+    fn key_e_in_the_lightbox_opens_the_editor_below_the_results() {
         let tmp = tempfile::tempdir().unwrap();
         let (mut h, _, _) = setup(tmp.path(), true, false);
         let id = h.state().lib.results.hits[1].id;
@@ -3981,14 +3987,97 @@ mod edit {
         step_until(&mut h, "the editor", |h| h.state().editing.is_open());
         h.run();
         assert_eq!(h.state().editing.editor.as_ref().unwrap().id, id);
-        // the lightbox keys rest while the editor is open
-        h.key_press(Key::Num3);
-        h.run();
-        assert_eq!(h.state().lib.results.hits[1].mark, Default::default());
+        assert_eq!(h.state().lib.lightbox, None, "the lightbox made way for the edit area");
+        assert!(
+            h.query_by_label("Edit IPTC – bild1.jpg").is_some(),
+            "the area names its file"
+        );
         h.key_press(Key::Escape);
         h.run();
         assert!(!h.state().editing.is_open(), "Esc closes the editor");
-        assert_eq!(h.state().lib.lightbox, Some(id), "the lightbox stays");
+        assert!(!h.state().editing.docked, "and the area");
+    }
+
+    /// The edit area is no window: the arrows move the selection, and an editor without changes follows it.
+    #[test]
+    fn the_editor_follows_the_selection_until_something_is_typed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, dir, writer) = setup(tmp.path(), true, false);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        open_editor(&mut h);
+        let (one, two) = (id_of(&h, "bild1.jpg"), id_of(&h, "bild2.jpg"));
+        assert_eq!(h.state().editing.editor.as_ref().unwrap().id, one);
+        h.state_mut().lib.select_one(two);
+        step_until(&mut h, "the editor of the other file", |h| {
+            h.state().editing.editor.as_ref().is_some_and(|e| e.id == two)
+        });
+        assert_eq!(
+            writer.calls(),
+            [
+                WriterCall::Check(dir.join("bild1.jpg")),
+                WriterCall::Check(dir.join("bild2.jpg"))
+            ],
+            "each file is checked before it opens"
+        );
+        type_into(&mut h, "Title", "Brunnen");
+        h.state_mut().lib.select_one(one);
+        wait_ms(&mut h, 200);
+        let editor = h.state().editing.editor.as_ref().unwrap();
+        assert_eq!(editor.id, two, "an editor with changes keeps its file");
+        assert_eq!(editor.text(TextField::Title), "Brunnen");
+    }
+
+    /// "Find place" fills the location fields from the geocoder's answer (here a fake; the real one is only asked
+    /// on the click).
+    #[test]
+    fn find_place_fills_the_location_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = setup(tmp.path(), true, false);
+        select_and_wait_for_detail(&mut h, "bild1.jpg");
+        open_editor(&mut h);
+        h.get_by_label("Location").click();
+        h.run();
+        let gps = h.state().editing.editor.as_ref().unwrap().gps;
+        if gps.is_none() {
+            assert!(
+                h.query_by_label("No GPS position – the place cannot be found.")
+                    .is_some()
+            );
+            // give the editor a position, as a file with GPS would have
+            h.state_mut().editing.editor.as_mut().unwrap().gps = Some((52.52, 13.405));
+            h.run();
+        }
+        let answer = br#"{"features":[{"properties":{"city":"Berlin","district":"Mitte","state":"Berlin","country":"Deutschland","countrycode":"DE"}}]}"#;
+        let fake = Arc::new(FakeHttp(Mutex::new(Vec::new()), answer.to_vec()));
+        h.state_mut().set_geocoder_http(fake.clone());
+        h.get_by_role_and_label(Role::Button, "Find place from GPS").click();
+        step_until(&mut h, "the place", |h| {
+            h.state()
+                .editing
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.text(TextField::City) == "Berlin")
+        });
+        let editor = h.state().editing.editor.as_ref().unwrap();
+        assert_eq!(editor.text(TextField::Sublocation), "Mitte");
+        assert_eq!(editor.text(TextField::Country), "Deutschland");
+        assert_eq!(editor.text(TextField::CountryCode), "DE");
+        assert!(
+            editor.can_save(),
+            "the fields count as changed; nothing is written before Save"
+        );
+        let asked = fake.0.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].starts_with("https://geo.praeviso.de/reverse?lat=52.520000&lon=13.405000"));
+    }
+
+    struct FakeHttp(Mutex<Vec<String>>, Vec<u8>);
+
+    impl deepdive::update::Http for FakeHttp {
+        fn get(&self, url: &str, _limit: u64) -> anyhow::Result<Vec<u8>> {
+            self.0.lock().unwrap().push(url.into());
+            Ok(self.1.clone())
+        }
     }
 
     #[test]
@@ -4024,7 +4113,7 @@ mod edit {
                 .is_some_and(|d| d.meta.title.as_deref() == Some("Brunnen"))
         });
         h.run();
-        assert!(h.query_by_label("Brunnen").is_some(), "the details show it");
+        assert!(h.query_all_by_label("Brunnen").count() > 0, "the details show it");
         let id = h.state().lib.selected.unwrap();
         let stored = h.state().store().unwrap().file_detail(id).unwrap();
         assert_eq!(stored.meta.title.as_deref(), Some("Brunnen"));
@@ -4056,7 +4145,8 @@ mod edit {
         h.state().store().unwrap().file_detail(id).unwrap().size
     }
 
-    /// The editor stays with its file when the selection moves on: Save writes that file and saves its id.
+    /// An editor with changes stays with its file when the selection moves on: Save writes that file and saves its
+    /// id.
     #[test]
     fn the_editor_saves_its_own_file_after_the_selection_moved() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4064,12 +4154,12 @@ mod edit {
         select_and_wait_for_detail(&mut h, "bild1.jpg");
         open_editor(&mut h);
         let (one, two) = (id_of(&h, "bild1.jpg"), id_of(&h, "bild2.jpg"));
-        h.state_mut().lib.open_lightbox(two);
+        type_into(&mut h, "Title", "Brunnen");
+        h.state_mut().lib.select_one(two);
         step_until(&mut h, "the details of the other file", |h| {
             h.state().lib.detail.as_ref().is_some_and(|d| d.id == two)
         });
         h.run();
-        type_into(&mut h, "Title", "Brunnen");
         h.get_by_role_and_label(Role::Button, "Save").click();
         step_until(&mut h, "the index", |h| stored_size(h, one) == 1);
         assert_eq!(writer.writes(), [(dir.join("bild1.jpg"), title_edit("Brunnen"))]);
@@ -4095,7 +4185,11 @@ mod edit {
             edit.accesskit_node().is_disabled(),
             "not while the window for several is open"
         );
-        assert!(h.query_all_by_label("Another edit window is open").count() > 0);
+        assert!(
+            h.query_all_by_label("Another edit is still open in the edit area")
+                .count()
+                > 0
+        );
     }
 
     /// Adds `bild3.png` to the sample folder in the index (no file: it is never written).

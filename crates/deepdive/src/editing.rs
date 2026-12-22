@@ -554,6 +554,12 @@ pub struct Editor {
     /// The items of each list in the index (an item may hold a comma, e.g. "Doe, John").
     items_before: Vec<Vec<String>>,
     read_only: Vec<String>,
+    /// The GPS position of the file (latitude, longitude), for "Find place".
+    pub gps: Option<(f64, f64)>,
+    /// "Find place" asks the geocoder.
+    pub locating: bool,
+    /// What "Find place" found out when it filled nothing: the catalog key, and the details of a failure.
+    pub place_note: Option<(&'static str, Option<String>)>,
 }
 
 impl Editor {
@@ -575,6 +581,44 @@ impl Editor {
             lists,
             items_before: ListField::ALL.iter().map(|f| indexed_items(*f, d)).collect(),
             read_only: ReadOnly::ALL.iter().map(|r| read_only_value(*r, d)).collect(),
+            gps: d
+                .meta
+                .lat
+                .zip(d.meta.lon)
+                .filter(|(lat, lon)| lat.is_finite() && lon.is_finite()),
+            locating: false,
+            place_note: None,
+        }
+    }
+
+    /// The answer of "Find place": sublocation, city, region, country and country code take its values (and show as
+    /// changed); one it leaves out is emptied. A field that may be cut in the index is never set.
+    pub fn located(&mut self, answer: Result<Option<crate::geocode::Place>, String>) {
+        self.locating = false;
+        let place = match answer {
+            Ok(Some(place)) => place,
+            Ok(None) => {
+                self.place_note = Some(("edit.place_none", None));
+                return;
+            }
+            Err(e) => {
+                self.place_note = Some(("edit.place_failed", Some(e)));
+                return;
+            }
+        };
+        self.place_note = None;
+        // all five come from the answer: a field it leaves out is emptied, so no old region stays next to a new city
+        let fields = [
+            (TextField::Sublocation, place.sublocation),
+            (TextField::City, place.city),
+            (TextField::Region, place.region),
+            (TextField::Country, place.country),
+            (TextField::CountryCode, place.country_code),
+        ];
+        for (f, value) in fields {
+            if !self.is_cut(f) {
+                *self.text_mut(f) = value.unwrap_or_default();
+            }
         }
     }
 
@@ -752,6 +796,12 @@ pub struct Editing {
     pub batch: Option<batch::BatchEditor>,
     /// Number of the last window for several files.
     batches: u64,
+    /// The edit area below the results is shown: from "Edit" until the user closes it. While it is, the editor
+    /// follows the selection (see `App::follow_selection`).
+    pub docked: bool,
+    /// The file just written and its size and mtime before: its editor opens again only once the index holds the
+    /// new state (else it would start from the old values).
+    pub after_save: Option<(FileId, Stamp)>,
 }
 
 impl Editing {
@@ -764,6 +814,8 @@ impl Editing {
             editor: None,
             batch: None,
             batches: 0,
+            docked: false,
+            after_save: None,
         }
     }
 
@@ -796,6 +848,7 @@ impl Editing {
         if self.check.as_ref().is_some_and(|c| c.id == id && c.result.is_none()) {
             return;
         }
+        self.docked = true;
         self.check = Some(Check {
             id,
             path: path.clone(),
@@ -836,20 +889,27 @@ impl Editing {
         self.send(job);
     }
 
-    /// Closes the editor of one file (a running write still finishes and is saved to the index).
+    /// Closes the edit area with the editor of one file (a running write still finishes and is saved to the index).
     pub fn close(&mut self) {
+        self.editor = None;
+        self.docked = false;
+    }
+
+    /// Lets go of the editor of one file while the edit area stays: the selection moved on to another file.
+    pub fn release(&mut self) {
         self.editor = None;
     }
 
-    /// Opens the window for several files, unless an edit window is open.
+    /// Opens the edit area for several files, unless an editor is open.
     pub fn open_batch(&mut self, items: Vec<batch::BatchItem>) {
         if !self.is_open() {
             self.batches += 1;
             self.batch = Some(batch::BatchEditor::new(self.batches, items));
+            self.docked = true;
         }
     }
 
-    /// Closes the window for several files, unless it is writing.
+    /// Closes the edit area for several files, unless it is writing.
     pub fn close_batch(&mut self) {
         if self
             .batch
@@ -857,21 +917,34 @@ impl Editing {
             .is_some_and(|b| b.phase != batch::BatchPhase::Running)
         {
             self.batch = None;
+            self.docked = false;
         }
     }
 
-    /// Edit mode was switched off: every window closes (a file being written still finishes and is saved to the
+    /// Closes the edit area while no editor is in it.
+    pub fn undock(&mut self) {
+        if !self.is_open() {
+            self.docked = false;
+            // a check still running opens no editor in a closed area
+            self.check = None;
+        }
+    }
+
+    /// Edit mode was switched off: every editor closes (a file being written still finishes and is saved to the
     /// index; no further file is written).
     pub fn close_all(&mut self) {
         self.editor = None;
         self.batch = None;
+        self.docked = false;
     }
 
-    /// The index was replaced: the windows close, checks and answers of earlier jobs are forgotten.
+    /// The index was replaced: the editors close, checks and answers of earlier jobs are forgotten.
     pub fn forget(&mut self) {
         self.editor = None;
         self.batch = None;
         self.check = None;
+        self.docked = false;
+        self.after_save = None;
         self.epoch += 1;
     }
 
@@ -952,6 +1025,11 @@ impl Editing {
                     }
                 }
                 Outcome::Written { id, result, .. } => {
+                    if let Some(editor) = self.editor.as_ref().filter(|e| e.id == id)
+                        && matches!(result, Ok(Some(_)))
+                    {
+                        self.after_save = Some((id, editor.stamp));
+                    }
                     let open = self.editor.as_mut().filter(|e| e.id == id);
                     match result {
                         Ok(written) => {
@@ -1272,6 +1350,52 @@ mod tests {
         editing.forget_check_unless(Some(8));
         assert_eq!(editing.check_of(7), (None, false));
         assert_eq!(writer.calls().len(), 2);
+    }
+
+    /// Closing the edit area while a check runs: its answer opens no editor nobody could see.
+    #[test]
+    fn a_check_answered_after_the_area_closed_opens_nothing() {
+        let writer = Arc::new(RecordingWriter::default());
+        let mut editing = Editing::new(writer.clone(), Arc::new(|| {}));
+        editing.request(7, "b.jpg".into(), (1, 1));
+        assert!(editing.docked);
+        editing.undock();
+        assert!(!editing.docked);
+        assert_eq!(editing.check_of(7), (None, false), "the check is forgotten");
+        let start = Instant::now();
+        while writer.calls().is_empty() || start.elapsed() < Duration::from_millis(100) {
+            assert!(editing.poll().is_empty(), "no editor opens");
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!editing.is_open());
+    }
+
+    #[test]
+    fn find_place_sets_all_five_location_fields() {
+        let mut d = detail();
+        d.meta.city = Some("Rom".into());
+        d.meta.region = Some("Latium".into());
+        d.meta.lat = Some(52.52);
+        d.meta.lon = Some(13.405);
+        let mut e = Editor::new("a.jpg".into(), &d);
+        assert_eq!(e.gps, Some((52.52, 13.405)));
+        e.locating = true;
+        e.located(Ok(Some(crate::geocode::Place {
+            city: Some("Berlin".into()),
+            country: Some("Deutschland".into()),
+            country_code: Some("DE".into()),
+            ..Default::default()
+        })));
+        assert!(!e.locating);
+        assert_eq!(e.text(TextField::City), "Berlin");
+        assert_eq!(e.text(TextField::Region), "", "no old region next to the new city");
+        assert_eq!(e.text(TextField::CountryCode), "DE");
+        e.located(Ok(None));
+        assert_eq!(e.place_note, Some(("edit.place_none", None)));
+        assert_eq!(e.text(TextField::City), "Berlin", "no answer changes nothing");
+        e.located(Err("offline".into()));
+        assert_eq!(e.place_note, Some(("edit.place_failed", Some("offline".into()))));
     }
 
     #[test]

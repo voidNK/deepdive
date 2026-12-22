@@ -129,11 +129,16 @@ and date and always get the placeholder: ffmpeg cannot read them.
 5. **Move the index.** Under "Storage" choose another SQLite file or a PostgreSQL database, test the connection and
    click "Move the index there". The old index stays untouched until you confirm that it may be deleted.
 6. **Edit IPTC (optional).** Edit mode is off by default; deepdive then never writes into a media file. Switch it on
-   in Settings (General), and every JPEG gets an "Edit" button in the details and the lightbox (key E). Change the
-   fields and click "Save"; deepdive writes the IPTC/XMP metadata into the file and updates the index. Only JPEG
-   files and only IPTC/XMP metadata are written, the image data stays untouched; other formats show "Edit" as not
-   editable. The composite fields (creator contact, copyright owner, location shown, location created) are shown
-   read-only.
+   in Settings (General), and every JPEG gets an "Edit" button in the details and the lightbox (key E). The editor
+   opens in an area below the results (drag its top edge to make it higher); the grid stays usable, and while you
+   have not changed anything the editor follows the selected file. Change the fields and click "Save"; deepdive
+   writes the IPTC/XMP metadata into the file and updates the index. Only JPEG files and only IPTC/XMP metadata are
+   written, the image data stays untouched; other formats show "Edit" as not editable. The composite fields
+   (creator contact, copyright owner, location shown, location created) are shown read-only.
+   - *Find place.* For a picture with a GPS position, "Find place from GPS" on the Location tab asks
+     geo.praeviso.de for the place and fills sublocation, city, region, country and country code (a field the
+     answer leaves out is emptied). Only the coordinates and the language are sent, only on that click; nothing is
+     written until you click "Save".
    - *Several files.* Ctrl-click and Shift-click select several files, Ctrl+A selects all hits of the search, Esc
      clears the selection. "Edit N files" can add or remove keywords, persons and supplemental categories and set or
      clear the other fields. "Apply" asks for confirmation, shows the progress, can be cancelled, and ends with a

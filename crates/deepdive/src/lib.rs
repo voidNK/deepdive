@@ -11,6 +11,7 @@ pub mod engine;
 pub mod fonts;
 pub mod form;
 pub mod gallery;
+pub mod geocode;
 pub mod indexing;
 pub mod instance;
 pub mod library;

@@ -60,6 +60,8 @@ pub struct App {
     pub(crate) dirs: Dirs,
     pub(crate) cfg: Config,
     pub(crate) cat: Catalog,
+    /// The language of the UI (also of the place names "Find place" asks for).
+    pub(crate) lang: Lang,
     pub(crate) secrets: Arc<dyn Secrets>,
     notify: Arc<dyn Fn() + Send + Sync>,
     pub(crate) state: StoreState,
@@ -91,11 +93,15 @@ pub struct App {
     cjk_loads: u32,
     pub(crate) left_open: bool,
     pub(crate) right_open: bool,
+    /// The column being dragged to another width (`true`: the left one); saved when the mouse button is released.
+    pub(crate) column_drag: Option<bool>,
     pub(crate) show_info: bool,
     /// Opening files and showing them in the file manager (on threads).
     pub(crate) actions: Actions,
     /// The IPTC edit mode: the editor window and the thread that checks and writes files.
     pub editing: Editing,
+    /// "Find place" in the editor: asks the geocoder for the place at the GPS position.
+    pub(crate) geocoder: crate::geocode::Geocoder,
     /// Downloads map tiles (tests use a fake).
     tile_fetch: Arc<dyn Fetch>,
     /// Text typed into the filter of the raw fields in the details column.
@@ -327,10 +333,12 @@ impl App {
         let actions = Actions::new(Arc::new(SystemLauncher), notify.clone());
         let editing = Editing::new(Arc::new(FileWriter), notify.clone());
         let notify_for_updater = notify.clone();
+        let notify_for_geocoder = notify.clone();
         let mut app = App {
             dirs,
             cfg,
             cat: Catalog::load(lang),
+            lang,
             secrets,
             notify,
             state: StoreState::Opening,
@@ -352,9 +360,14 @@ impl App {
             cjk_loads: 0,
             left_open: true,
             right_open: true,
+            column_drag: None,
             show_info: false,
             actions,
             editing,
+            geocoder: crate::geocode::Geocoder::new(
+                Arc::new(crate::update::UreqHttp::with_timeout(crate::geocode::TIMEOUT)),
+                notify_for_geocoder,
+            ),
             tile_fetch: Arc::new(UreqFetch::new()),
             raw_filter: String::new(),
             raw_cache: Default::default(),
@@ -393,6 +406,7 @@ impl App {
     pub(crate) fn start_open(&mut self) {
         self.lib.store_changed();
         self.editing.forget();
+        self.geocoder.forget();
         self.lib_store = None;
         self.open_again();
     }
@@ -479,6 +493,7 @@ impl App {
         if lang.needs_cjk() {
             self.ensure_ui_cjk(ctx);
         }
+        self.lang = lang;
         self.cat = Catalog::load(lang);
         self.settings_changed();
     }
@@ -821,6 +836,7 @@ impl App {
         if !copied {
             self.lib.store_changed();
             self.editing.forget();
+            self.geocoder.forget();
         }
         let live = matches!(self.state, StoreState::Ready(_)) && self.engine.is_some();
         if live && self.index.replace_store(store.clone()) {
@@ -1176,6 +1192,67 @@ impl App {
         }
     }
 
+    /// Replaces how "Find place" reaches the geocoder (tests use a fake that never goes online).
+    pub fn set_geocoder_http(&mut self, http: Arc<dyn crate::update::Http>) {
+        self.geocoder = crate::geocode::Geocoder::new(http, self.notify.clone());
+    }
+
+    /// "Find place" in the editor: asks the geocoder for the place at the file's GPS position. The only network
+    /// access of edit mode, and only on this click; never in the demo.
+    pub(crate) fn locate_place(&mut self) {
+        if self.is_demo() || self.geocoder.busy() {
+            return;
+        }
+        let Some(editor) = self.editing.editor.as_mut() else {
+            return;
+        };
+        let Some((lat, lon)) = editor.gps else { return };
+        editor.locating = true;
+        editor.place_note = None;
+        self.geocoder.locate(editor.id, lat, lon, self.lang);
+    }
+
+    /// Hands the geocoder's answer to the editor of its file (dropped when that editor is gone).
+    fn poll_geocoder(&mut self) {
+        while let Some((id, answer)) = self.geocoder.poll() {
+            if let Some(editor) = self.editing.editor.as_mut().filter(|e| e.id == id) {
+                editor.located(answer);
+            }
+        }
+    }
+
+    /// While the edit area is shown the editor follows the selection: an editor without changes lets go of its file
+    /// once another file is selected, and the newly selected file opens in it when it can be edited. An editor with
+    /// changes (or writing, or asking for its place) keeps its file. After a save the file opens again once the
+    /// index holds its new state.
+    fn follow_selection(&mut self) {
+        // the area is only drawn below the grid and the list: elsewhere nothing is checked
+        let shown = matches!(self.view, View::Grid | View::List);
+        if !self.editing.docked || !shown || self.editing.batch.is_some() {
+            return;
+        }
+        let selected = self.lib.selected;
+        if let Some(editor) = &self.editing.editor {
+            let idle = editor.phase != crate::editing::Phase::Saving && !editor.is_changed() && !editor.locating;
+            if Some(editor.id) == selected || !idle {
+                return;
+            }
+            self.editing.release();
+        }
+        if self.lib.selection_len() != 1 {
+            return;
+        }
+        let Some(d) = self.lib.detail.as_ref().filter(|d| Some(d.id) == selected) else {
+            return;
+        };
+        if self.editing.after_save == Some((d.id, (d.size, d.mtime))) {
+            return;
+        }
+        if self.edit_availability(d.id) == Some(Availability::Ready) {
+            self.start_edit();
+        }
+    }
+
     /// Takes the answers of the edit thread: opens the editor, sends a written file's new state to the index, or
     /// says what went wrong. Sends the next file of an edit of several.
     fn poll_editing(&mut self) {
@@ -1190,6 +1267,7 @@ impl App {
                 Event::Editable { id, path } => {
                     let detail = self.lib.detail.as_ref().filter(|d| d.id == id);
                     if let Some(detail) = detail
+                        && self.editing.docked
                         && self.cfg.edit_mode
                         && !self.is_demo()
                         && !self.editing.is_open()
@@ -1218,7 +1296,9 @@ impl App {
                 }
             }
         }
-        self.lib.editor_open = self.editing.is_open();
+        self.poll_geocoder();
+        self.follow_selection();
+        self.lib.editor_open = self.editing.docked;
     }
 
     /// Asks the index for spaces, roots, counts and the current search again (after changes made behind the UI).

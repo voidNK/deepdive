@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- The left and right columns can be dragged wider or narrower; deepdive remembers their widths.
+- The IPTC editor is no longer a window over the app: it opens in an area below the results, whose height you can
+  drag. The grid stays usable while it is open, the arrow keys move the selection, and an editor without changes
+  follows the selected file. Key E in the lightbox closes the lightbox and opens the editor below the results.
+- "Find place from GPS" on the Location tab of the editor fills sublocation, city, region, country and country
+  code from the picture's GPS position (asks geo.praeviso.de; only the coordinates and the language are sent,
+  only on that click).
+
 ## 0.1.0-rc.11 – 2026-12-21 (pre-release)
 
 - Edit mode: a new setting (off by default) lets you edit the IPTC fields of JPEG files from the details and the

@@ -1,62 +1,121 @@
-//! The IPTC editor window of edit mode: tabs like the search form (content, location, creator & rights), the index
-//! values as text, changed fields marked, invalid ones outlined red. It only edits the state in
-//! [`crate::editing::Editor`]; checking and writing the file happen on the edit thread. The window for several files
-//! is in [`super::edit_batch`].
+//! The IPTC edit area of edit mode, below the results: tabs like the search form (content, location, creator &
+//! rights), the index values as text, changed fields marked, invalid ones outlined red. It is no window: the grid
+//! above stays usable, and the editor follows the selection while it has no changes. It only edits the state in
+//! [`crate::editing::Editor`]; checking and writing the file happen on the edit thread, "Find place" on the
+//! geocoder's. The area for several files is in [`super::edit_batch`].
 
 use deepdive_core::i18n::Catalog;
-use eframe::egui::{self, Button, Id, Key, Label, Modifiers, Order, RichText, Stroke, StrokeKind, Ui};
+use eframe::egui::{self, Button, Frame, Key, Label, Modifiers, RichText, Stroke, StrokeKind, Ui};
 
 use crate::app::App;
-use crate::editing::{EditTab, Editor, Item, Phase, error_text, list_label, tab_items, text_label};
+use crate::editing::{
+    Availability, EditTab, Editor, Item, Phase, ReadOnly, error_text, list_label, tab_items, text_label,
+};
 
 /// Width of the one-line fields.
 pub(super) const FIELD_WIDTH: f32 = 360.0;
-/// Share of the window height the fields may take before they scroll.
-pub(super) const MAX_HEIGHT_SHARE: f32 = 0.6;
+/// Height of the edit area at first (the user drags its top edge).
+pub(super) const DOCK_HEIGHT: f32 = 340.0;
+/// The edit area is never lower than this.
+pub(super) const DOCK_MIN: f32 = 140.0;
+/// Share of the centre the edit area may take at most.
+const DOCK_MAX_SHARE: f32 = 0.7;
 
 enum Action {
     Save,
     Close,
+    Locate,
 }
 
-/// Draws the editor when it is open; above everything else, the lightbox included. Called after the lightbox.
-pub fn show(app: &mut App, ctx: &egui::Context) {
+/// The edit area below the results, while it is shown: the editor of one file, of several, or why the selected
+/// file cannot be edited.
+pub fn dock(app: &mut App, ui: &mut Ui) {
+    egui::Panel::bottom("iptc-edit-area")
+        .resizable(true)
+        .default_size(DOCK_HEIGHT)
+        .min_size(DOCK_MIN)
+        // the results keep at least a third of the height
+        .max_size((ui.available_height() * DOCK_MAX_SHARE).max(DOCK_MIN))
+        .frame(Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)))
+        .show(ui, |ui| {
+            if app.editing.batch.is_some() {
+                super::edit_batch::show(app, ui);
+            } else if app.editing.editor.is_some() {
+                single(app, ui);
+            } else {
+                placeholder(app, ui);
+            }
+        });
+}
+
+/// Esc closes the area: not while a text field has the keyboard (Esc leaves the field) or the lightbox is open
+/// (Esc closes that).
+pub(super) fn escape(app: &App, ui: &Ui) -> bool {
+    app.lib.lightbox.is_none()
+        && !ui.ctx().text_edit_focused()
+        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+}
+
+/// The head of the area: its title, and "Close" on the right.
+pub(super) fn head(ui: &mut Ui, cat: &Catalog, title: &str, can_close: bool) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.strong(title);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            close = ui.add_enabled(can_close, Button::new(cat.tr("common.close"))).clicked();
+        });
+    });
+    ui.separator();
+    close
+}
+
+/// The area without an editor: why the selected file does not open in it (or that a file is to be selected).
+fn placeholder(app: &mut App, ui: &mut Ui) {
+    let cat = app.cat;
+    let close = head(ui, &cat, cat.tr("edit.title"), true);
+    let edit = app.lib.detail.as_ref().and_then(|d| app.edit_availability(d.id));
+    if app.lib.selection_len() >= 2 {
+        let n = app.lib.selection_len().to_string();
+        ui.weak(cat.trf("edit.dock_several", &[("count", &n)]));
+    } else {
+        match edit {
+            Some(Availability::Checking) | Some(Availability::Ready) => {
+                ui.spinner();
+            }
+            Some(Availability::Disabled(key)) => {
+                ui.add(Label::new(RichText::new(cat.tr(key)).color(ui.visuals().warn_fg_color)).wrap());
+            }
+            None => {
+                ui.weak(cat.tr("edit.dock_empty"));
+            }
+        }
+    }
+    if close || escape(app, ui) {
+        app.editing.undock();
+    }
+}
+
+/// The editor of one file.
+fn single(app: &mut App, ui: &mut Ui) {
     let cat = app.cat;
     let hold_writes = app.lib.hold_writes;
+    let demo = app.is_demo();
+    let geocoder_busy = app.geocoder.busy();
+    let esc = escape(app, ui);
     let Some(editor) = app.editing.editor.as_mut() else {
         return;
     };
     let saving = editor.phase == Phase::Saving;
-    // before the fields are drawn: Esc in a text field only leaves the field (egui drops its focus on Esc)
-    let typing = ctx.text_edit_focused();
-    let mut open = true;
     let mut action = None;
     let title = format!("{} – {}", cat.tr("edit.title"), editor.name);
-    let max_height = ctx.content_rect().height() * MAX_HEIGHT_SHARE;
-    // the id names the file: the fields (and egui's undo of what was typed) never carry over to another file
-    let shown = egui::Window::new(title)
-        .id(Id::unique(("iptc-editor", editor.id)))
-        .order(Order::Foreground)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(FIELD_WIDTH + 220.0)
-        .open(&mut open)
-        .show(ctx, |ui| {
-            let mut tab = editor.tab;
-            tab_bar(
-                ui,
-                &cat,
-                &mut tab,
-                |t| editor.changed_in(t),
-                |t| editor.tab_has_error(t),
-            );
-            editor.tab = tab;
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .id_salt(("iptc-editor-fields", editor.id, editor.tab))
-                .max_height(max_height)
-                .show(ui, |ui| body(ui, &cat, editor));
-            ui.separator();
+    if head(ui, &cat, &title, !saving) {
+        action = Some(Action::Close);
+    }
+    // the buttons stay at the bottom; the fields scroll above them
+    egui::Panel::bottom(("iptc-editor-foot", editor.id))
+        .resizable(false)
+        .frame(Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4)))
+        .show(ui, |ui| {
             ui.weak(cat.tr("edit.lists_hint"));
             if let Phase::Failed(e) = &editor.phase {
                 ui.add(Label::new(RichText::new(error_text(&cat, e)).color(ui.visuals().error_fg_color)).wrap());
@@ -78,19 +137,69 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
-    if let Some(shown) = shown {
-        // over the lightbox, which is in the same layer order and may have been clicked last
-        ctx.move_to_top(shown.response.layer_id);
-    }
-    let escape = !saving && !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-    if !open || escape {
+    let mut tab = editor.tab;
+    tab_bar(
+        ui,
+        &cat,
+        &mut tab,
+        |t| editor.changed_in(t),
+        |t| editor.tab_has_error(t),
+    );
+    editor.tab = tab;
+    ui.separator();
+    // the ids name the file: the fields (and egui's undo of what was typed) never carry over to another file
+    ui.push_id(("iptc-editor", editor.id), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt(("iptc-editor-fields", editor.tab))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if editor.tab == EditTab::Location && locate_row(ui, &cat, editor, demo || geocoder_busy) {
+                    action = Some(Action::Locate);
+                }
+                body(ui, &cat, editor);
+            });
+    });
+    if esc && !saving {
         action = Some(Action::Close);
     }
     match action {
         Some(Action::Save) => app.save_edit(),
         Some(Action::Close) => app.editing.close(),
+        Some(Action::Locate) => app.locate_place(),
         None => {}
     }
+}
+
+/// "Find place" above the location fields: fills city, region, country … from the GPS position (asks
+/// geo.praeviso.de). Without a position it says so. `true` when it was clicked.
+fn locate_row(ui: &mut Ui, cat: &Catalog, editor: &Editor, busy: bool) -> bool {
+    let mut clicked = false;
+    ui.horizontal_wrapped(|ui| match editor.gps {
+        Some((lat, lon)) => {
+            let position = format!("{lat:.5}, {lon:.5}");
+            let button = Button::new(cat.tr("edit.place_find"));
+            clicked = ui
+                .add_enabled(!busy && !editor.locating, button)
+                .on_hover_text(cat.trf("edit.place_hint", &[("position", &position)]))
+                .clicked();
+            if editor.locating {
+                ui.spinner();
+            }
+            ui.weak(position);
+        }
+        None => {
+            ui.weak(cat.tr("edit.place_no_gps"));
+        }
+    });
+    if let Some((key, details)) = &editor.place_note {
+        let text = match details {
+            Some(d) => format!("{} ({d})", cat.tr(key)),
+            None => cat.tr(key).to_string(),
+        };
+        ui.add(Label::new(RichText::new(text).color(ui.visuals().warn_fg_color)).wrap());
+    }
+    ui.add_space(4.0);
+    clicked
 }
 
 /// One button per tab, with the number of its changed fields; red when one of them is invalid.
@@ -178,10 +287,7 @@ fn row(ui: &mut Ui, cat: &Catalog, editor: &mut Editor, item: Item) {
         Item::Text(f) => (text_label(f), editor.text_mut(f)),
         Item::List(f) => (list_label(f), editor.list_mut(f)),
         Item::ReadOnly(r) => {
-            ui.add_enabled(false, Label::new(cat.tr(r.key())));
-            let value = editor.read_only(r);
-            let shown = if value.is_empty() { "–" } else { value };
-            ui.add_enabled(false, Label::new(shown).wrap());
+            read_only(ui, cat, editor, r);
             return;
         }
         Item::Lines(_) => return,
@@ -195,6 +301,13 @@ fn row(ui: &mut Ui, cat: &Catalog, editor: &mut Editor, item: Item) {
         )
         .labelled_by(l.id);
     mark(ui, cat, response, editor.error(item));
+}
+
+fn read_only(ui: &mut Ui, cat: &Catalog, editor: &Editor, r: ReadOnly) {
+    ui.add_enabled(false, Label::new(cat.tr(r.key())));
+    let value = editor.read_only(r);
+    let shown = if value.is_empty() { "–" } else { value };
+    ui.add_enabled(false, Label::new(shown).wrap());
 }
 
 /// A long text: the label above a field of several lines over the full width.

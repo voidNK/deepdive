@@ -61,8 +61,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     };
     drop_widget_focus(ctx);
     let mut view: ViewState = ctx.data_mut(|d| *d.get_temp_mut_or_default(state_id()));
-    // the IPTC editor over the lightbox has the keys
-    let keys_now = if app.editing.is_open() {
+    // a text field of the edit area below still has the keyboard (Esc leaves it first)
+    let keys_now = if ctx.text_edit_focused() {
         Some(index)
     } else {
         keys(ctx, &mut app.lib, index, &mut view, app.cfg.space_stars)
@@ -111,7 +111,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             start_edit |= footer_line(ui, &cat, footer, &app.lib, index, hint, edit);
         });
     if start_edit {
+        // the editor opens in the edit area below the results
         app.start_edit();
+        app.lib.close_lightbox();
     }
     if app.lib.lightbox.is_some() {
         drop_widget_focus(ctx);

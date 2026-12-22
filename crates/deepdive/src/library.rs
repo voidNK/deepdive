@@ -184,7 +184,7 @@ pub struct Library {
     pub hold_writes: bool,
     /// The map view: its section, clusters and tile source.
     pub map: MapState,
-    /// The IPTC editor is open (set by the app each frame): the results and the lightbox leave the keys alone.
+    /// The IPTC edit area is shown (set by the app each frame): it takes Esc, so Ctrl+A and Esc of the results wait.
     pub editor_open: bool,
     errors: Vec<FormError>,
     gen_no: u64,
