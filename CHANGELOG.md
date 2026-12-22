@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-rc.12 – 2026-12-22 (pre-release)
 
 - The left and right columns can be dragged wider or narrower; deepdive remembers their widths.
 - The IPTC editor is no longer a window over the app: it opens in an area below the results, whose height you can
